@@ -134,7 +134,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Shizuku 一键全部安装：按包分组（base + split 一次 pm install-multiple），
+     * Shizuku 一键全部安装：按包分组（base + split 同一安装会话），
      * IO 线程逐包执行，进度/失败清单回填 ViewModel。retryOnly=true 时只重试上次失败的包。
      */
     fun startShizukuInstall(pkg: BackupPackage, retryOnly: Boolean = false) {

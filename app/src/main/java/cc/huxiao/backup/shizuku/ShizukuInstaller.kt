@@ -18,7 +18,10 @@ import kotlin.coroutines.resume
  *
  * Shizuku API 13.1.5 的 Shizuku.newProcess 已私有化（官方要求改用 UserService），
  * 因此这里用 UserService：服务进程以 shell（uid 2000）或 root 身份运行，
- * 在其中执行 `pm install-multiple -r -t <apk...>` 一次装完同包的 base + split。
+ * 在其中用 PackageInstaller 会话命令一次装完同包的 base + split：
+ * `pm install-create -r -t -S <total>` → 逐个 `pm install-write` → `pm install-commit`。
+ * 注意 `install-multiple` 是电脑端 adb 的命令，手机端 pm 没有这个子命令
+ * （v1.2.0 真机 71 个应用全报 Unknown command: install-multiple）。
  * 通信用裸 Binder transact（不用 AIDL，避免引入 aidl 构建配置）：
  * 客户端 writeStringArray(paths)，服务端回 writeInt(exitCode) + writeString(output)。
  */
@@ -90,7 +93,7 @@ object ShizukuInstaller {
 
     data class InstallResult(val ok: Boolean, val output: String)
 
-    /** 同步调用服务进程执行 pm install-multiple。须在 IO 线程调用。 */
+    /** 同步调用服务进程执行会话安装。须在 IO 线程调用。 */
     fun install(binder: IBinder, apkPaths: List<String>): InstallResult {
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
@@ -147,15 +150,45 @@ class ShizukuInstallService : Binder() {
         return super.onTransact(code, data, reply, flags)
     }
 
+    private fun runCmd(cmd: List<String>): Pair<Int, String> = try {
+        val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+        val output = proc.inputStream.bufferedReader().readText()
+        proc.waitFor() to output.trim()
+    } catch (e: Exception) {
+        1 to "执行 ${cmd.joinToString(" ")} 失败：${e.message}"
+    }
+
+    /**
+     * PackageInstaller 会话安装：create → write（base+split 同一 session）→ commit。
+     * 任一步失败则 abandon 清理会话，返回完整输出方便定位。
+     */
     private fun runInstall(paths: List<String>): Pair<Int, String> {
         if (paths.isEmpty()) return 1 to "没有可安装的 APK"
-        val cmd = mutableListOf("pm", "install-multiple", "-r", "-t") + paths
-        return try {
-            val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
-            val output = proc.inputStream.bufferedReader().readText()
-            proc.waitFor() to output
-        } catch (e: Exception) {
-            1 to "执行 pm 失败：${e.message}"
+        val log = StringBuilder()
+        val total = paths.sumOf { File(it).length() }
+        val (createCode, createOut) = runCmd(
+            listOf("pm", "install-create", "-r", "-t", "-S", total.toString()))
+        log.append(createOut)
+        val sessionId = Regex("\\[(\\d+)]").find(createOut)?.groupValues?.get(1)
+        if (createCode != 0 || sessionId == null) {
+            return 1 to "创建安装会话失败：$log"
         }
+        paths.forEachIndexed { index, path ->
+            val size = File(path).length()
+            val (writeCode, writeOut) = runCmd(listOf(
+                "pm", "install-write", "-S", size.toString(), sessionId, index.toString(), path))
+            log.append("\n").append(writeOut)
+            if (writeCode != 0 || !writeOut.contains("Success")) {
+                runCmd(listOf("pm", "install-abandon", sessionId))
+                return 1 to "写入 APK 失败（${File(path).name}）：$log"
+            }
+        }
+        val (commitCode, commitOut) = runCmd(listOf("pm", "install-commit", sessionId))
+        log.append("\n").append(commitOut)
+        if (commitCode != 0 || !commitOut.contains("Success")) {
+            runCmd(listOf("pm", "install-abandon", sessionId))
+            return 1 to "提交安装失败：$log"
+        }
+        return 0 to "Success"
     }
 }
