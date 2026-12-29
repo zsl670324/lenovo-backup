@@ -1,6 +1,8 @@
 name: Build Signed APK
 on:
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -47,3 +49,16 @@ jobs:
         with:
           name: huxiao-backup-apk
           path: dist/*
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          TAG="v$VERSION"
+          NOTES="四页界面重做；备份新增百分比进度条；移除短信备份/恢复（旧备份包 sms.json 不再导入）；「去恢复」按钮修复跳转；媒体目录可添加多个。"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/huxiao-backup.apk --clobber
+          else
+            gh release create "$TAG" dist/huxiao-backup.apk --title "虎啸备份 $TAG" --notes "$NOTES" --latest
+          fi
