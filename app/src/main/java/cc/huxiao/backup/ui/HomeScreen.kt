@@ -61,7 +61,7 @@ internal fun labelOf(type: String): String = when (type) {
 
 
 @Composable
-private fun UpdateSection() {
+fun UpdateSection() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf("") }

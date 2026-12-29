@@ -13,6 +13,7 @@ fun InfoScreen(modifier: Modifier = Modifier) {
     Column(modifier.padding(16.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("使用说明与能力边界", style = MaterialTheme.typography.titleLarge)
+        UpdateSection()
         Card { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text("✅ 本 App 能做到（无 root，档①）", style = MaterialTheme.typography.titleMedium)
             Text("• 导出第三方应用 APK（含 split APK）")
