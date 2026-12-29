@@ -1,0 +1,88 @@
+package cc.huxiao.backup.backup
+
+import android.Manifest
+import android.content.ContentUris
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import androidx.documentfile.provider.DocumentFile
+import cc.huxiao.backup.core.HashUtil
+import cc.huxiao.backup.core.ItemManifest
+import org.json.JSONObject
+import java.io.File
+
+object MediaBackup {
+
+    fun hasMediaPermission(ctx: Context): Boolean =
+        ctx.checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED ||
+            ctx.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+
+    /** MediaStore 中的照片与视频 + SAF 选中的目录（如 Download） */
+    fun export(ctx: Context, outDir: File, treeUri: Uri?): ItemManifest {
+        val item = ItemManifest("media", true, "", 0)
+        var skipped = 0
+        return try {
+            if (hasMediaPermission(ctx)) {
+                for (pair in listOf(
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI to "photos",
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI to "videos")) {
+                    val (uri, sub) = pair
+                    ctx.contentResolver.query(uri,
+                        arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
+                            MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.SIZE),
+                        null, null, null)?.use { c ->
+                        while (c.moveToNext()) {
+                            val id = c.getLong(0)
+                            val name = c.getString(1) ?: continue
+                            val rel = (c.getString(2) ?: "Media/").trimEnd('/')
+                            val contentUri = ContentUris.withAppendedId(uri, id)
+                            val dest = File(outDir, "$sub/$rel/$name")
+                            try {
+                                dest.parentFile?.mkdirs()
+                                val sha = ctx.contentResolver.openInputStream(contentUri)?.use {
+                                    HashUtil.copyAndHash(it, dest)
+                                } ?: continue
+                                item.add(JSONObject().put("path", "$sub/$rel/$name")
+                                    .put("origin", "MediaStore:$rel/$name")
+                                    .put("size", dest.length()).put("sha256", sha))
+                            } catch (e: Exception) { skipped++ }
+                        }
+                    }
+                }
+            } else skipped++
+
+            treeUri?.let { t ->
+                val root = DocumentFile.fromTreeUri(ctx, t)
+                if (root != null) {
+                    walkDocs(ctx, root, "", outDir, item) { skipped++ }
+                }
+            }
+            item.detail = "共 ${item.count} 个文件${if (skipped > 0) "，跳过 $skipped 个（无权限或读取失败）" else ""}"
+            item
+        } catch (e: Exception) {
+            item.fail("媒体备份失败: ${e.message}")
+        }
+    }
+
+    private fun walkDocs(ctx: Context, dir: DocumentFile, rel: String, outDir: File,
+                         item: ItemManifest, onErr: () -> Unit) {
+        for (f in dir.listFiles()) {
+            if (f.isDirectory) {
+                walkDocs(ctx, f, "$rel${f.name}/", outDir, item, onErr)
+            } else {
+                try {
+                    val dest = File(outDir, "download/$rel${f.name}")
+                    dest.parentFile?.mkdirs()
+                    val sha = ctx.contentResolver.openInputStream(f.uri)?.use {
+                        HashUtil.copyAndHash(it, dest)
+                    } ?: continue
+                    item.add(JSONObject().put("path", "download/$rel${f.name}")
+                        .put("origin", "Download:$rel${f.name}")
+                        .put("size", dest.length()).put("sha256", sha))
+                } catch (e: Exception) { onErr() }
+            }
+        }
+    }
+}
