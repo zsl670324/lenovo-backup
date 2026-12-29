@@ -72,7 +72,11 @@ object BackupManager {
             onProgress(text, lastPercent)
         }
         val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        // 清理历史残留（旧 ts 目录与旧打包 zip），避免缓存越积越大
+        File(ctx.cacheDir, "backup").deleteRecursively()
         val stage = File(ctx.cacheDir, "backup/$ts").apply { mkdirs() }
+        val zip = File(ctx.cacheDir, "backup/huxiao-backup-$ts.zip")
+        try {
         val items = mutableListOf<ItemManifest>()
         if (sel.includeApk) {
             report("备份应用 APK…")
@@ -88,7 +92,7 @@ object BackupManager {
 
         val manifest = JSONObject()
             .put("app", "虎啸备份")
-            .put("app_version", "1.1.0")
+            .put("app_version", "1.1.1")
             .put("backup_mode", engine.mode.name)
             .put("created_at", ts)
             .put("device", JSONObject()
@@ -100,7 +104,6 @@ object BackupManager {
         File(stage, "manifest.json").writeText(manifest.toString(2))
 
         report("打包 Zip…")
-        val zip = File(ctx.cacheDir, "backup/huxiao-backup-$ts.zip")
         ZipUtil.zipDir(stage, zip)
         completedSteps++
 
@@ -118,9 +121,13 @@ object BackupManager {
         }
         val size = zip.length()
         val sha = HashUtil.sha256(zip)
-        stage.deleteRecursively()
         completedSteps++
         report("备份完成")
         return BackupOutcome(name, size, sha, items)
+        } finally {
+            // 成功/失败/中断都清理 stage 与打包 zip，缓存不残留
+            stage.deleteRecursively()
+            zip.delete()
+        }
     }
 }

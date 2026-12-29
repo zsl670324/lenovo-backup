@@ -67,8 +67,8 @@ fun UpdateSection() {
     var checking by remember { mutableStateOf(false) }
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.1.0"
-        } catch (e: Exception) { "1.1.0" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.1.1"
+        } catch (e: Exception) { "1.1.1" }
     }
     OutlinedButton(
         onClick = {

@@ -25,14 +25,21 @@ object RestoreManager {
 
     /** 从用户选择的 zip Uri 解包并解析 manifest */
     fun openPackage(ctx: Context, zipUri: Uri): BackupPackage {
+        // 打开新包前清理上次恢复残留；restore 目录在恢复后保留（APK 逐个安装要用），下次开包时清
         val dir = File(ctx.cacheDir, "restore").apply { deleteRecursively(); mkdirs() }
         val tmpZip = File(ctx.cacheDir, "restore_in.zip")
-        ctx.contentResolver.openInputStream(zipUri)?.use { HashUtil.copyAndHash(it, tmpZip) }
-            ?: throw IllegalStateException("无法读取所选文件")
-        ZipUtil.unzip(tmpZip, dir)
-        tmpZip.delete()
+        try {
+            ctx.contentResolver.openInputStream(zipUri)?.use { HashUtil.copyAndHash(it, tmpZip) }
+                ?: throw IllegalStateException("无法读取所选文件")
+            ZipUtil.unzip(tmpZip, dir)
+        } finally {
+            tmpZip.delete() // 成功/异常都删临时 zip
+        }
         val mf = File(dir, "manifest.json")
-        if (!mf.exists()) throw IllegalStateException("所选压缩包不是「一键备份」的备份包（缺少 manifest.json）")
+        if (!mf.exists()) {
+            dir.deleteRecursively()
+            throw IllegalStateException("所选压缩包不是「一键备份」的备份包（缺少 manifest.json）")
+        }
         val obj = JSONObject(mf.readText())
         val arr = obj.getJSONArray("items")
         val items = (0 until arr.length()).map { ItemManifest.fromJson(arr.getJSONObject(it)) }

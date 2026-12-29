@@ -17,15 +17,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.ui.Alignment
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import cc.huxiao.backup.MainViewModel
-import cc.huxiao.backup.core.ItemManifest
 import cc.huxiao.backup.restore.BackupPackage
 import cc.huxiao.backup.restore.RestoreManager
-import cc.huxiao.backup.restore.RestoreResult
 
 @Composable
 fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
@@ -33,11 +32,20 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
     var pkg by remember { mutableStateOf<BackupPackage?>(null) }
     var error by remember { mutableStateOf("") }
     var apkToInstall by remember { mutableStateOf<java.io.File?>(null) }
+    var opening by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
+    // 解压整个 zip 是重活，必须放 IO 线程，否则主线程 ANR
     fun open(uri: android.net.Uri) {
-        try {
-            pkg = RestoreManager.openPackage(ctx, uri); error = ""; vm.restoreResults = emptyList()
-        } catch (e: Exception) { error = "打开备份包失败：${e.message}"; pkg = null }
+        if (opening || vm.restoreBusy) return
+        opening = true
+        scope.launch {
+            try {
+                val opened = withContext(Dispatchers.IO) { RestoreManager.openPackage(ctx, uri) }
+                pkg = opened; error = ""; vm.restoreResults = emptyList(); vm.restoreDetail = ""
+            } catch (e: Exception) { error = "打开备份包失败：${e.message}"; pkg = null }
+            finally { opening = false }
+        }
     }
 
     val zipLauncher = rememberLauncherForActivityResult(
@@ -54,9 +62,15 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
             Alignment.CenterHorizontally) {
             Icon(Icons.Filled.FolderOpen, null, Modifier.size(96.dp), tint = Primary)
             GradientButton("选择备份包（.zip）", Icons.Filled.Folder,
-                { zipLauncher.launch(arrayOf("application/zip", "application/octet-stream")) })
+                { zipLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
+                enabled = !opening && !vm.restoreBusy)
+        }
+        if (opening) {
+            Text("正在打开备份包…", color = TextSub, style = MaterialTheme.typography.bodyMedium)
+            LinearProgressIndicator(Modifier.fillMaxWidth())
         }
         if (error.isNotEmpty()) Text("❌ $error", color = MaterialTheme.colorScheme.error)
+        if (vm.restoreDetail.isNotEmpty()) Text("❌ ${vm.restoreDetail}", color = MaterialTheme.colorScheme.error)
 
         pkg?.let { p ->
             val device = p.manifest.optJSONObject("device")
@@ -101,16 +115,21 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
                     style = MaterialTheme.typography.bodySmall)
             }
 
-            // 一键分项恢复
-            Button(onClick = {
-                vm.restoreBusy = true
-                val results = mutableListOf<RestoreResult>()
-                results += RestoreManager.restoreContacts(ctx, p)
-                results += RestoreManager.restoreCallLog(ctx, p)
-                results += RestoreManager.restoreMedia(ctx, p)
-                vm.restoreResults = results
-                vm.restoreBusy = false
-            }, enabled = !vm.restoreBusy) { Text("恢复通讯录 / 通话记录 / 媒体") }
+            // 一键分项恢复（后台线程执行，见 MainViewModel.startRestore）
+            Button(onClick = { vm.startRestore(p) }, enabled = !vm.restoreBusy && !opening) {
+                Text(if (vm.restoreBusy) "恢复中…" else "恢复通讯录 / 通话记录 / 媒体")
+            }
+            if (vm.restoreBusy) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${vm.restorePercent}%", style = MaterialTheme.typography.headlineMedium,
+                        color = Primary)
+                    Spacer(Modifier.width(12.dp))
+                    Text(vm.restoreProgressText, color = TextSub,
+                        style = MaterialTheme.typography.bodyMedium)
+                }
+                LinearProgressIndicator(progress = vm.restorePercent / 100f,
+                    modifier = Modifier.fillMaxWidth())
+            }
 
             vm.restoreResults.forEach { r ->
                 val mark = if (r.ok) "✅" else "❌"
@@ -126,7 +145,8 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
                 }
             }
             (if (showAll) recent else recent.take(3)).forEach { b ->
-                Row(Modifier.fillMaxWidth().glass().clickable(onClickLabel = "恢复此备份") { open(b.uri) }
+                Row(Modifier.fillMaxWidth().glass()
+                    .clickable(enabled = !opening && !vm.restoreBusy, onClickLabel = "恢复此备份") { open(b.uri) }
                     .padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.History, null, tint = Primary)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {

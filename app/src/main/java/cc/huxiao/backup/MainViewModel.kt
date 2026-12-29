@@ -14,9 +14,12 @@ import cc.huxiao.backup.backup.InstalledApp
 import cc.huxiao.backup.backup.RootlessEngine
 import cc.huxiao.backup.core.BackupSelection
 import cc.huxiao.backup.core.ItemManifest
+import cc.huxiao.backup.restore.BackupPackage
+import cc.huxiao.backup.restore.RestoreManager
 import cc.huxiao.backup.restore.RestoreResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -52,6 +55,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var restoreResults by mutableStateOf<List<RestoreResult>>(emptyList())
     var restoreDetail by mutableStateOf("")
     var restoreBusy by mutableStateOf(false)
+    var restorePercent by mutableStateOf(0)
+    var restoreProgressText by mutableStateOf("")
 
     fun loadApps() {
         if (apps.isNotEmpty()) return
@@ -100,6 +105,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 busy = false
                 progressText = ""
                 progressPercent = 0
+            }
+        }
+    }
+
+    /** 恢复通讯录/通话记录/媒体：全部在 IO 线程执行，避免主线程 ANR。busy 时直接返回防重复点击。 */
+    fun startRestore(pkg: BackupPackage) {
+        if (restoreBusy) return
+        restoreBusy = true
+        restorePercent = 0
+        restoreProgressText = "准备恢复…"
+        restoreResults = emptyList()
+        restoreDetail = ""
+        viewModelScope.launch {
+            try {
+                val ctx = getApplication<Application>()
+                val results = withContext(Dispatchers.IO) {
+                    val out = mutableListOf<RestoreResult>()
+                    suspend fun step(text: String, percent: Int, block: () -> RestoreResult) {
+                        withContext(Dispatchers.Main) {
+                            restoreProgressText = text
+                            restorePercent = percent
+                        }
+                        out += block()
+                    }
+                    step("恢复通讯录…", 0) { RestoreManager.restoreContacts(ctx, pkg) }
+                    step("恢复通话记录…", 33) { RestoreManager.restoreCallLog(ctx, pkg) }
+                    step("恢复媒体文件…", 66) { RestoreManager.restoreMedia(ctx, pkg) }
+                    withContext(Dispatchers.Main) {
+                        restoreProgressText = "恢复完成"
+                        restorePercent = 100
+                    }
+                    out
+                }
+                restoreResults = results
+            } catch (e: Exception) {
+                restoreDetail = "恢复失败：${e.message}"
+            } finally {
+                restoreBusy = false
+                restoreProgressText = ""
+                restorePercent = 0
             }
         }
     }
