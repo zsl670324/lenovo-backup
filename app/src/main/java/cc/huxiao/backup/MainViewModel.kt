@@ -245,7 +245,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // 删已装成功的解压 APK 释放缓存；失败/未处理包保留供重试，
                     // 通讯录/媒体数据保留供后续恢复
                     if (processed.isNotEmpty()) {
-                        val keep = newFailed + targets.map { it.first }
+                        val keep: Set<String> = newFailed + targets.map { it.key }
                             .filter { it !in processed }
                         RestoreManager.clearInstalledApks(pkg, keep.toSet())
                     }
