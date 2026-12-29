@@ -93,11 +93,12 @@ object ShizukuInstaller {
 
     data class InstallResult(val ok: Boolean, val output: String)
 
-    /** 同步调用服务进程执行会话安装。须在 IO 线程调用。 */
-    fun install(binder: IBinder, apkPaths: List<String>): InstallResult {
+    /** 同步调用服务进程执行会话安装。须在 IO 线程调用。pkgName 仅用于拼临时文件名。 */
+    fun install(binder: IBinder, pkgName: String, apkPaths: List<String>): InstallResult {
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         return try {
+            data.writeString(pkgName)
             data.writeStringArray(apkPaths.toTypedArray())
             val sent = binder.transact(TRANSACTION_INSTALL, data, reply, 0)
             if (!sent) return InstallResult(false, "与 Shizuku 服务通信失败")
@@ -135,8 +136,9 @@ class ShizukuInstallService : Binder() {
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
         when (code) {
             ShizukuInstaller.TRANSACTION_INSTALL -> {
+                val pkgName = data.readString().orEmpty()
                 val paths = data.createStringArray()?.toList().orEmpty()
-                val (exit, output) = runInstall(paths)
+                val (exit, output) = runInstall(pkgName, paths)
                 reply?.writeInt(exit)
                 reply?.writeString(output)
                 return true
@@ -160,35 +162,58 @@ class ShizukuInstallService : Binder() {
 
     /**
      * PackageInstaller 会话安装：create → write（base+split 同一 session）→ commit。
+     * pm install-write 拒绝读 Android/data/... 下文件（真机报
+     * "Consider using a file under /data/local/tmp/"），故先以 shell 身份把 APK
+     * 拷到 /data/local/tmp/huxiao-install/ 再 write，装完（成功/失败）清理。
+     * 临时文件名用净化后的包名+序号+时间戳拼，不用原始文件名防路径注入。
      * 任一步失败则 abandon 清理会话，返回完整输出方便定位。
      */
-    private fun runInstall(paths: List<String>): Pair<Int, String> {
+    private fun runInstall(pkgName: String, paths: List<String>): Pair<Int, String> {
         if (paths.isEmpty()) return 1 to "没有可安装的 APK"
         val log = StringBuilder()
-        val total = paths.sumOf { File(it).length() }
-        val (createCode, createOut) = runCmd(
-            listOf("pm", "install-create", "-r", "-t", "-S", total.toString()))
-        log.append(createOut)
-        val sessionId = Regex("\\[(\\d+)]").find(createOut)?.groupValues?.get(1)
-        if (createCode != 0 || sessionId == null) {
-            return 1 to "创建安装会话失败：$log"
-        }
-        paths.forEachIndexed { index, path ->
-            val size = File(path).length()
-            val (writeCode, writeOut) = runCmd(listOf(
-                "pm", "install-write", "-S", size.toString(), sessionId, index.toString(), path))
-            log.append("\n").append(writeOut)
-            if (writeCode != 0 || !writeOut.contains("Success")) {
-                runCmd(listOf("pm", "install-abandon", sessionId))
-                return 1 to "写入 APK 失败（${File(path).name}）：$log"
+        val safePkg = pkgName.replace(Regex("[^A-Za-z0-9._-]"), "_").ifEmpty { "pkg" }
+        val tmpDir = "/data/local/tmp/huxiao-install"
+        val stamp = System.currentTimeMillis()
+        val tmpPaths = mutableListOf<String>()
+        try {
+            val (mkdirCode, mkdirOut) = runCmd(listOf("mkdir", "-p", tmpDir))
+            if (mkdirCode != 0) return 1 to "创建临时目录失败：$mkdirOut"
+            paths.forEachIndexed { index, path ->
+                val dest = "$tmpDir/${safePkg}_${stamp}_$index.apk"
+                val (cpCode, cpOut) = runCmd(listOf("cp", path, dest))
+                log.append(cpOut)
+                if (cpCode != 0 || !File(dest).exists()) {
+                    return 1 to "拷贝 APK 到 /data/local/tmp 失败（${File(path).name}）：$log"
+                }
+                tmpPaths += dest
             }
+            val total = tmpPaths.sumOf { File(it).length() }
+            val (createCode, createOut) = runCmd(
+                listOf("pm", "install-create", "-r", "-t", "-S", total.toString()))
+            log.append(createOut)
+            val sessionId = Regex("\\[(\\d+)]").find(createOut)?.groupValues?.get(1)
+            if (createCode != 0 || sessionId == null) {
+                return 1 to "创建安装会话失败：$log"
+            }
+            tmpPaths.forEachIndexed { index, path ->
+                val size = File(path).length()
+                val (writeCode, writeOut) = runCmd(listOf(
+                    "pm", "install-write", "-S", size.toString(), sessionId, index.toString(), path))
+                log.append("\n").append(writeOut)
+                if (writeCode != 0 || !writeOut.contains("Success")) {
+                    runCmd(listOf("pm", "install-abandon", sessionId))
+                    return 1 to "写入 APK 失败（${File(path).name}）：$log"
+                }
+            }
+            val (commitCode, commitOut) = runCmd(listOf("pm", "install-commit", sessionId))
+            log.append("\n").append(commitOut)
+            if (commitCode != 0 || !commitOut.contains("Success")) {
+                runCmd(listOf("pm", "install-abandon", sessionId))
+                return 1 to "提交安装失败：$log"
+            }
+            return 0 to "Success"
+        } finally {
+            tmpPaths.forEach { runCmd(listOf("rm", "-f", it)) }
         }
-        val (commitCode, commitOut) = runCmd(listOf("pm", "install-commit", sessionId))
-        log.append("\n").append(commitOut)
-        if (commitCode != 0 || !commitOut.contains("Success")) {
-            runCmd(listOf("pm", "install-abandon", sessionId))
-            return 1 to "提交安装失败：$log"
-        }
-        return 0 to "Success"
     }
 }

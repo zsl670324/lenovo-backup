@@ -62,24 +62,53 @@ object RestoreManager {
     fun unknownSourceSettings(ctx: Context) = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
         Uri.parse("package:" + ctx.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    /** 导入 vCard 文件（所有 .vcf），返回成功条数 */
+    /** 号码归一化：只留数字，去 0086/+86 前缀 */
+    private fun normNumber(raw: String): String {
+        var d = raw.filter { it.isDigit() }
+        if (d.startsWith("0086")) d = d.drop(4)
+        else if (d.length > 11 && d.startsWith("86")) d = d.drop(2)
+        return d
+    }
+
+    /** 现有联系人判重集合：姓名|归一化主号码（批量一次查出）。无读权限时返回空集不去重。 */
+    private fun existingContactKeys(ctx: Context): MutableSet<String> {
+        val keys = mutableSetOf<String>()
+        runCatching {
+            ctx.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER),
+                null, null, null)?.use { c ->
+                while (c.moveToNext()) {
+                    val name = (c.getString(0) ?: "").trim()
+                    val num = normNumber(c.getString(1) ?: "")
+                    if (num.isNotEmpty()) keys += "$name|$num"
+                }
+            }
+        }
+        return keys
+    }
+
+    /** 导入 vCard 文件（所有 .vcf），按姓名+主号码去重 */
     fun restoreContacts(ctx: Context, pkg: BackupPackage): RestoreResult {
         if (ctx.checkSelfPermission(Manifest.permission.WRITE_CONTACTS) != PackageManager.PERMISSION_GRANTED)
             return RestoreResult("contacts", false, "未授予通讯录写入权限")
-        var added = 0
+        var added = 0; var skipped = 0
         return try {
+            val existing = existingContactKeys(ctx)
             pkg.dir.walkTopDown().filter { it.isFile && it.name.endsWith(".vcf") }.forEach { f ->
-                added += importVCard(ctx, f.readText())
+                val (a, sk) = importVCard(ctx, f.readText(), existing)
+                added += a; skipped += sk
             }
-            RestoreResult("contacts", true, "导入 $added 位联系人")
+            RestoreResult("contacts", true, "导入 $added 位联系人，跳过重复 $skipped 位")
         } catch (e: Exception) {
             RestoreResult("contacts", false, "通讯录导入失败: ${e.message}")
         }
     }
 
-    private fun importVCard(ctx: Context, text: String): Int {
+    private fun importVCard(ctx: Context, text: String, existing: MutableSet<String>): Pair<Int, Int> {
         val cr = ctx.contentResolver
-        var added = 0
+        var added = 0; var skipped = 0
         val blocks = text.split("BEGIN:VCARD")
         for (b in blocks) {
             if (!b.contains("END:VCARD")) continue
@@ -98,6 +127,8 @@ object RestoreManager {
                 }
             }
             if (fn.isEmpty() && tels.isEmpty()) continue
+            val key = fn.trim() + "|" + normNumber(tels.firstOrNull() ?: "")
+            if (key in existing) { skipped++; continue }
             val ops = ArrayList<android.content.ContentProviderOperation>()
             ops.add(android.content.ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
                 .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, null)
@@ -119,10 +150,10 @@ object RestoreManager {
                 ContactsContract.CommonDataKinds.Organization.COMPANY, org)
             try {
                 cr.applyBatch(ContactsContract.AUTHORITY, ops)
-                added++
+                added++; existing += key
             } catch (e: Exception) { /* 单个联系人失败继续 */ }
         }
-        return added
+        return added to skipped
     }
 
     /** 导入通话记录 */
@@ -133,10 +164,23 @@ object RestoreManager {
             val f = File(pkg.dir, "calllog.json")
             if (!f.exists()) return RestoreResult("calllog", false, "备份包中没有 calllog.json")
             val arr = JSONArray(f.readText())
-            var added = 0
+            // 批量查已有通话记录判重：归一化号码|时间戳|类型。无读权限时空集不去重。
+            val existing = mutableSetOf<String>()
+            runCatching {
+                ctx.contentResolver.query(CallLog.Calls.CONTENT_URI,
+                    arrayOf(CallLog.Calls.NUMBER, CallLog.Calls.DATE, CallLog.Calls.TYPE),
+                    null, null, null)?.use { c ->
+                    while (c.moveToNext()) existing +=
+                        "${normNumber(c.getString(0) ?: "")}|${c.getLong(1)}|${c.getInt(2)}"
+                }
+            }
+            var skipped = 0
             val values = ArrayList<ContentValues>()
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                val key = "${normNumber(o.optString("number"))}|${o.optLong("date")}|${o.optInt("type", 1)}"
+                if (key in existing) { skipped++; continue }
+                existing += key
                 values.add(ContentValues().apply {
                     put(CallLog.Calls.NUMBER, o.optString("number"))
                     put(CallLog.Calls.DATE, o.optLong("date"))
@@ -144,8 +188,10 @@ object RestoreManager {
                     put(CallLog.Calls.TYPE, o.optInt("type", 1))
                 })
             }
-            added = ctx.contentResolver.bulkInsert(CallLog.Calls.CONTENT_URI, values.toTypedArray())
-            RestoreResult("calllog", added > 0, "导入 $added 条通话记录")
+            val added = if (values.isEmpty()) 0
+                else ctx.contentResolver.bulkInsert(CallLog.Calls.CONTENT_URI, values.toTypedArray())
+            RestoreResult("calllog", added > 0 || skipped > 0,
+                "导入 $added 条通话记录，跳过重复 $skipped 条")
         } catch (e: Exception) {
             RestoreResult("calllog", false, "通话记录导入失败: ${e.message}")
         }
@@ -155,7 +201,28 @@ object RestoreManager {
     fun restoreMedia(ctx: Context, pkg: BackupPackage): RestoreResult {
         val mediaItem = pkg.items.firstOrNull { it.type == "media" } ?: return RestoreResult("media", false, "备份包中没有媒体数据")
         return try {
-            var added = 0; var failed = 0
+            var added = 0; var failed = 0; var skipped = 0
+            // 批量查已有媒体判重：文件名|大小（另存相对路径|文件名|大小）。查不到的集合不去重。
+            val existing = mutableSetOf<String>()
+            for (uri in listOf(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI)) {
+                runCatching {
+                    ctx.contentResolver.query(uri,
+                        arrayOf(MediaStore.MediaColumns.DISPLAY_NAME,
+                            MediaStore.MediaColumns.SIZE,
+                            MediaStore.MediaColumns.RELATIVE_PATH),
+                        null, null, null)?.use { c ->
+                        while (c.moveToNext()) {
+                            val name = c.getString(0) ?: continue
+                            val size = c.getLong(1)
+                            existing += "$name|$size"
+                            val rel = (c.getString(2) ?: "").trimEnd('/')
+                            if (rel.isNotEmpty()) existing += "$rel/$name|$size"
+                        }
+                    }
+                }
+            }
             val entries = mediaItem.entries
             for (i in 0 until entries.length()) {
                 val e = entries.getJSONObject(i)
@@ -163,6 +230,10 @@ object RestoreManager {
                 if (!src.exists() || !src.isFile) { failed++; continue }
                 val originRel = e.optString("origin").substringAfter(':')
                 val relPath = "Download/HuxiaoBackup-restore/" + originRel.trimStart('/')
+                val dupKey = "${src.name}|${src.length()}"
+                if (dupKey in existing || "${relPath.trimEnd('/')}/${src.name}|${src.length()}" in existing) {
+                    skipped++; continue
+                }
                 val values = ContentValues().apply {
                     put(MediaStore.MediaColumns.DISPLAY_NAME, src.name)
                     put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
@@ -171,12 +242,12 @@ object RestoreManager {
                     val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     if (uri != null) {
                         ctx.contentResolver.openOutputStream(uri)?.use { out -> src.inputStream().use { inp -> inp.copyTo(out) } }
-                        added++
+                        added++; existing += dupKey
                     } else failed++
                 } catch (ex: Exception) { failed++ }
             }
             RestoreResult("media", added > 0 || failed == 0,
-                "写回 $added 个文件到 Download/HuxiaoBackup-restore/，失败 $failed 个（可在 App 内恢复页查看）")
+                "写回 $added 个文件到 Download/HuxiaoBackup-restore/，跳过重复 $skipped 个，失败 $failed 个")
         } catch (e: Exception) {
             RestoreResult("media", false, "媒体恢复失败: ${e.message}")
         }

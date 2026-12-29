@@ -187,7 +187,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             ShizukuInstaller.InstallResult(false, "APK 文件不存在")
                         } else {
                             val staged = ShizukuInstaller.stageApks(ctx, existing)
-                            ShizukuInstaller.install(binder, staged.map { it.absolutePath })
+                            ShizukuInstaller.install(binder, pkgName, staged.map { it.absolutePath })
                         }
                     }
                     if (result.ok) okCount++ else {

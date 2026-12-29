@@ -26,7 +26,7 @@ fun InfoScreen(vm: MainViewModel, modifier: Modifier) {
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("关于", style = MaterialTheme.typography.titleLarge)
         Fold("本 App 能做到", "无 root（档①）· 导出与恢复", Icons.Filled.VerifiedUser, Success,
-            "• 导出第三方应用 APK（含 split APK）\n• 通讯录导出/导入（vCard）\n• 通话记录导出/导入（JSON）\n• 照片、视频、所选目录文件备份与恢复")
+            "• 导出第三方应用 APK（含 split APK）\n• 通讯录导出/导入（vCard）\n• 通话记录导出/导入（JSON）\n• 照片、视频、所选目录文件备份与恢复\n• 恢复自动去重：通讯录、通话记录、媒体已存在的不重复导入")
         Fold("本 App 做不到", "不要指望它救这些数据", Icons.Filled.Warning, Color(0xFFFFB454),
             "• 微信/QQ 等聊天记录（无 root 看不到应用私有数据）\n• 各应用的登录状态，恢复后需重新登录\n• WiFi 密码\n• 应用内部设置、草稿、游戏进度\n• 短信备份与恢复")
         Fold("权限用途", "仅用于备份与恢复", Icons.Filled.Folder, Primary,
@@ -68,8 +68,8 @@ fun UpdateSection(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.2.1"
-        } catch (e: Exception) { "1.2.1" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.2.2"
+        } catch (e: Exception) { "1.2.2" }
     }
     OutlinedButton(
         onClick = { vm.checkUpdate(current) },
