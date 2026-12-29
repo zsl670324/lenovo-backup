@@ -30,7 +30,7 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
     val zipLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.openRestorePackage(uri) }
 
-    LaunchedEffect(vm.busy) { vm.loadRecentBackups(); vm.refreshShizuku() }
+    LaunchedEffect(vm.busy) { vm.loadRecentBackups(); vm.refreshShizuku(); vm.refreshCacheSize() }
 
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -175,6 +175,16 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
                 }
             }
         }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("临时缓存：${vm.cacheSizeText.ifEmpty { "计算中…" }}",
+                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = TextSub)
+            OutlinedButton(onClick = { vm.clearCacheManual() },
+                enabled = !vm.cacheBusy && !vm.installBusy && !vm.restoreBusy && !opening) {
+                Text(if (vm.cacheBusy) "清理中…" else "清理缓存")
+            }
+        }
+        Text("清理只删恢复解压等临时文件，不删下载目录里的备份包；清理后需重新打开备份包。",
+            style = MaterialTheme.typography.bodySmall, color = TextSub)
         Spacer(Modifier.height(16.dp))
     }
 }

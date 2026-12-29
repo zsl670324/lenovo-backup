@@ -46,6 +46,51 @@ object RestoreManager {
         return BackupPackage(dir, obj, items)
     }
 
+    /** 本应用临时缓存目录（恢复解压/备份暂存/安装暂存/更新包），不含下载目录的备份包 */
+    private fun cacheTargets(ctx: Context): List<File> = listOfNotNull(
+        File(ctx.cacheDir, "restore"),
+        File(ctx.cacheDir, "restore_in.zip"),
+        File(ctx.cacheDir, "backup"),
+        File(ctx.cacheDir, "update"),
+        ctx.getExternalFilesDir(null)?.let { File(it, "install-tmp") },
+    )
+
+    /** 临时缓存占用字节数 */
+    fun cacheSize(ctx: Context): Long = cacheTargets(ctx).sumOf { f ->
+        if (!f.exists()) 0L else if (f.isFile) f.length()
+        else f.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    }
+
+    /** 清理全部临时缓存（不动 Download/HuxiaoBackup 里的备份包） */
+    fun clearCache(ctx: Context) {
+        cacheTargets(ctx).forEach { runCatching { it.deleteRecursively() } }
+    }
+
+    /**
+     * Shizuku 安装结束后删掉已装成功应用的解压 APK（占缓存大头），
+     * 保留失败包供重试、保留通讯录/媒体等未恢复数据。
+     */
+    fun clearInstalledApks(pkg: BackupPackage, keepPkgs: Set<String>) {
+        val apkItem = pkg.items.firstOrNull { it.type == "apk" } ?: return
+        for (i in 0 until apkItem.entries.length()) {
+            val e = apkItem.entries.getJSONObject(i)
+            val name = e.optString("package").ifEmpty { e.optString("label") }
+            if (name !in keepPkgs) runCatching { File(pkg.dir, e.getString("path")).delete() }
+        }
+    }
+
+    /** 通讯录/通话/媒体恢复全部成功后，删解压出的媒体与数据文件（保留 APK 与 manifest） */
+    fun clearRestoredData(pkg: BackupPackage) {
+        listOf("photos", "videos", "download").forEach {
+            runCatching { File(pkg.dir, it).deleteRecursively() }
+        }
+        runCatching {
+            pkg.dir.listFiles()?.filter {
+                it.isFile && (it.name.endsWith(".vcf") || it.name == "calllog.json")
+            }?.forEach { it.delete() }
+        }
+    }
+
     /** 逐个 APK 弹出系统安装器 */
     fun installApk(ctx: Context, apkFile: File) {
         val uri = androidx.core.content.FileProvider.getUriForFile(

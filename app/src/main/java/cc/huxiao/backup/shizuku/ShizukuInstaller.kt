@@ -166,6 +166,10 @@ class ShizukuInstallService : Binder() {
      * "Consider using a file under /data/local/tmp/"），故先以 shell 身份把 APK
      * 拷到 /data/local/tmp/huxiao-install/ 再 write，装完（成功/失败）清理。
      * 临时文件名用净化后的包名+序号+时间戳拼，不用原始文件名防路径注入。
+     * 必须显式 --user 0 指定主用户：不指定时 shell 身份的默认目标用户在
+     * 带分身/双开的机型上会装进分身用户（v1.2.2 真机 71 个应用全带分身角标）。
+     * --user 是 AOSP PackageManagerShellCommand 统一 install 选项解析的一部分，
+     * install-create 与 install 共用，参数放在 -S 之前。
      * 任一步失败则 abandon 清理会话，返回完整输出方便定位。
      */
     private fun runInstall(pkgName: String, paths: List<String>): Pair<Int, String> {
@@ -189,7 +193,7 @@ class ShizukuInstallService : Binder() {
             }
             val total = tmpPaths.sumOf { File(it).length() }
             val (createCode, createOut) = runCmd(
-                listOf("pm", "install-create", "-r", "-t", "-S", total.toString()))
+                listOf("pm", "install-create", "-r", "-t", "--user", "0", "-S", total.toString()))
             log.append(createOut)
             val sessionId = Regex("\\[(\\d+)]").find(createOut)?.groupValues?.get(1)
             if (createCode != 0 || sessionId == null) {

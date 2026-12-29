@@ -87,8 +87,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var installSummary by mutableStateOf("")
     private var failedPkgs: Set<String> = emptySet()
 
+    // 临时缓存占用（恢复解压等），说明页/恢复页显示并可手动清理
+    var cacheSizeText by mutableStateOf("")
+    var cacheBusy by mutableStateOf(false)
+
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
         refreshShizuku()
+        // 启动清理上次残留的恢复解压/安装暂存/备份暂存（v1.2.2 真机残留 9GB），
+        // 只清临时目录，不动下载目录备份包
+        viewModelScope.launch(Dispatchers.IO) {
+            RestoreManager.clearCache(getApplication())
+            refreshCacheSize()
+        }
+    }
+
+    fun refreshCacheSize() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val size = RestoreManager.cacheSize(getApplication())
+            withContext(Dispatchers.Main) {
+                cacheSizeText = android.text.format.Formatter
+                    .formatShortFileSize(getApplication(), size)
+            }
+        }
+    }
+
+    /** 手动清理临时缓存；忙碌时不执行，避免删正在用的解压文件 */
+    fun clearCacheManual() {
+        if (cacheBusy || busy || restoreBusy || restoreOpening || installBusy) return
+        cacheBusy = true
+        viewModelScope.launch(Dispatchers.IO) {
+            RestoreManager.clearCache(getApplication())
+            withContext(Dispatchers.Main) {
+                restorePkg = null; apkInstallIdx = 0
+                installFailures = emptyList(); failedPkgs = emptySet()
+                cacheBusy = false
+            }
+            refreshCacheSize()
+        }
     }
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener { refreshShizuku() }
     private val binderDeadListener = Shizuku.OnBinderDeadListener { refreshShizuku() }
@@ -167,6 +202,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             var okCount = 0
             val failures = mutableListOf<String>()
             val newFailed = mutableSetOf<String>()
+            val processed = mutableSetOf<String>()
             var conn: android.content.ServiceConnection? = null
             try {
                 installText = "正在连接 Shizuku 服务…"
@@ -190,6 +226,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             ShizukuInstaller.install(binder, pkgName, staged.map { it.absolutePath })
                         }
                     }
+                    processed += pkgName
                     if (result.ok) okCount++ else {
                         newFailed += pkgName
                         failures += "$label：${result.output.lineSequence().lastOrNull { it.isNotBlank() } ?: "安装失败"}"
@@ -203,7 +240,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 failedPkgs = newFailed
                 installFailures = failures
-                withContext(Dispatchers.IO) { ShizukuInstaller.clearStaged(ctx) }
+                withContext(Dispatchers.IO) {
+                    ShizukuInstaller.clearStaged(ctx)
+                    // 删已装成功的解压 APK 释放缓存；失败/未处理包保留供重试，
+                    // 通讯录/媒体数据保留供后续恢复
+                    if (processed.isNotEmpty()) {
+                        val keep = newFailed + targets.map { it.first }
+                            .filter { it !in processed }
+                        RestoreManager.clearInstalledApks(pkg, keep.toSet())
+                    }
+                }
+                refreshCacheSize()
                 conn?.let { ShizukuInstaller.unbind(ctx, it) }
                 installBusy = false
             }
@@ -223,7 +270,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 restoreResults = emptyList(); restoreDetail = ""; apkInstallIdx = 0
             } catch (e: Exception) {
                 restoreError = "打开备份包失败：${e.message}"; restorePkg = null
-            } finally { restoreOpening = false }
+            } finally { restoreOpening = false; refreshCacheSize() }
         }
     }
 
@@ -344,6 +391,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     out
                 }
                 restoreResults = results
+                // 三项都成功才删解压的媒体/数据文件；有失败保留供重试
+                if (results.isNotEmpty() && results.all { it.ok }) {
+                    withContext(Dispatchers.IO) { RestoreManager.clearRestoredData(pkg) }
+                }
+                refreshCacheSize()
             } catch (e: Exception) {
                 restoreDetail = "恢复失败：${e.message}"
             } finally {

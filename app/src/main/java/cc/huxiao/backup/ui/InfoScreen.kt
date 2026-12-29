@@ -35,11 +35,13 @@ fun InfoScreen(vm: MainViewModel, modifier: Modifier) {
             "• 恢复页点「Shizuku 一键全部安装」，以 shell 身份静默安装全部 APK（含 split），不用逐个确认\n" +
             "• 前提：已安装 Shizuku、服务正在运行、且已授权本应用；未就绪时恢复页会提示，并可降级逐个安装\n" +
             "• 手机重启后 Shizuku 服务会停，需要重新打开 Shizuku 用无线调试启动（配对只需一次）\n" +
+            "• v1.2.3 起安装指定主用户，不再装成分身；此前已装成分身的应用无法自动迁移，请手动卸载分身后重新一键安装\n" +
             "当前状态：" + ShizukuInstaller.statusText(vm.shizukuState))
         Fold("备份位置", "Download/HuxiaoBackup/", Icons.Filled.Download, Secondary,
             "文件名 huxiao-backup-<时间戳>.zip。建议定期把 zip 拷到电脑或网盘。")
         Fold("SHA-256 校验", "记录备份校验和", Icons.Filled.Info, Primary,
             "备份包内 manifest.json 含设备信息、各项清单与 SHA-256 校验和；备份完成后显示 zip 的 SHA-256，可自行比对。")
+        CacheSection(vm)
         UpdateSection(vm)
         Text("规划中（未实现）：Root 完全体档（备份应用私有数据）。",
             color = TextSub, style = MaterialTheme.typography.bodySmall)
@@ -64,12 +66,27 @@ private fun Fold(title: String, sub: String, icon: ImageVector, tint: Color, bod
 }
 
 @Composable
+fun CacheSection(vm: MainViewModel) {
+    LaunchedEffect(Unit) { vm.refreshCacheSize() }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("临时缓存：${vm.cacheSizeText.ifEmpty { "计算中…" }}",
+            Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        OutlinedButton(onClick = { vm.clearCacheManual() },
+            enabled = !vm.cacheBusy && !vm.installBusy && !vm.restoreBusy && !vm.restoreOpening) {
+            Text(if (vm.cacheBusy) "清理中…" else "清理缓存")
+        }
+    }
+    Text("恢复解压、安装暂存等临时文件，备份/恢复后自动清理；不删下载目录里的备份包。",
+        color = TextSub, style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
 fun UpdateSection(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.2.2"
-        } catch (e: Exception) { "1.2.2" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.2.3"
+        } catch (e: Exception) { "1.2.3" }
     }
     OutlinedButton(
         onClick = { vm.checkUpdate(current) },
