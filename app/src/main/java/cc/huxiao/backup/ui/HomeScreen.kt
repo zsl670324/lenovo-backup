@@ -21,7 +21,7 @@ import cc.huxiao.backup.MainViewModel
 fun HomeScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("虎啸备份", style = MaterialTheme.typography.headlineMedium)
-        Card(modifier.fillMaxWidth()) {
+        Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("上次备份", style = MaterialTheme.typography.titleMedium)
                 Text(vm.lastBackupText, style = MaterialTheme.typography.bodyMedium)
@@ -37,11 +37,11 @@ fun HomeScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
         }
         UpdateSection()
         if (vm.busy) {
-            LinearProgressIndicator(modifier.fillMaxWidth())
+            LinearProgressIndicator(Modifier.fillMaxWidth())
             Text(vm.progressText)
         }
         if (vm.backupDetail.isNotEmpty()) {
-            Card(modifier.fillMaxWidth()) {
+            Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
                     Text(vm.backupDetail, style = MaterialTheme.typography.bodySmall)
                     vm.backupItems.forEach {
