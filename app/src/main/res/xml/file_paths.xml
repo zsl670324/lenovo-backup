@@ -2,4 +2,5 @@
 <paths>
     <cache-path name="restore" path="restore/"/>
     <cache-path name="backup" path="backup/"/>
+    <cache-path name="update" path="update/"/>
 </paths>
