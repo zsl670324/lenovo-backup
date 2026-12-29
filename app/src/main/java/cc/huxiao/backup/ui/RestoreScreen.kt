@@ -10,50 +10,26 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import android.content.ContentUris
-import android.provider.MediaStore
 import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.ui.Alignment
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 import cc.huxiao.backup.MainViewModel
-import cc.huxiao.backup.restore.BackupPackage
 import cc.huxiao.backup.restore.RestoreManager
 
 @Composable
 fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
     val ctx = LocalContext.current
-    var pkg by remember { mutableStateOf<BackupPackage?>(null) }
-    var error by remember { mutableStateOf("") }
-    var apkToInstall by remember { mutableStateOf<java.io.File?>(null) }
-    var opening by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-
-    // 解压整个 zip 是重活，必须放 IO 线程，否则主线程 ANR
-    fun open(uri: android.net.Uri) {
-        if (opening || vm.restoreBusy) return
-        opening = true
-        scope.launch {
-            try {
-                val opened = withContext(Dispatchers.IO) { RestoreManager.openPackage(ctx, uri) }
-                pkg = opened; error = ""; vm.restoreResults = emptyList(); vm.restoreDetail = ""
-            } catch (e: Exception) { error = "打开备份包失败：${e.message}"; pkg = null }
-            finally { opening = false }
-        }
-    }
+    // 状态全在 ViewModel，切 tab 不丢、打开备份包的协程不随页面取消
+    val pkg = vm.restorePkg
+    val error = vm.restoreError
+    val opening = vm.restoreOpening
+    val recent = vm.recentBackups
 
     val zipLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) open(uri) }
+        ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.openRestorePackage(uri) }
 
-    var recent by remember { mutableStateOf<List<RecentBackup>>(emptyList()) }
-    var showAll by remember { mutableStateOf(false) }
-    LaunchedEffect(vm.busy) { recent = withContext(Dispatchers.IO) { queryRecentBackups(ctx) } }
+    LaunchedEffect(vm.busy) { vm.loadRecentBackups() }
 
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -90,26 +66,25 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
                         Text("允许安装未知应用")
                     }
                 }
-                var idx by remember { mutableStateOf(0) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
-                        if (idx < n) {
-                            val e = mains[idx]
+                        if (vm.apkInstallIdx < n) {
+                            val e = mains[vm.apkInstallIdx]
                             try {
                                 val f = java.io.File(p.dir, e.getString("path"))
                                 if (!f.exists()) throw IllegalStateException("APK 文件不存在：${f.name}")
-                                apkToInstall = f
+                                vm.apkToInstall = f
                                 RestoreManager.installApk(ctx, f)
-                                error = ""
+                                vm.restoreError = ""
                             } catch (ex: Exception) {
-                                error = "安装 ${e.optString("label")} 失败：${ex.message}"
+                                vm.restoreError = "安装 ${e.optString("label")} 失败：${ex.message}"
                             }
-                            idx++
+                            vm.apkInstallIdx++
                         }
-                    }, enabled = RestoreManager.canInstallApps(ctx) && idx < n) {
-                        Text(if (idx < n) "安装下一个（${idx + 1}/$n）" else "已完成")
+                    }, enabled = RestoreManager.canInstallApps(ctx) && vm.apkInstallIdx < n) {
+                        Text(if (vm.apkInstallIdx < n) "安装下一个（${vm.apkInstallIdx + 1}/$n）" else "已完成")
                     }
-                    TextButton(onClick = { idx = 0 }) { Text("从头开始") }
+                    TextButton(onClick = { vm.apkInstallIdx = 0 }) { Text("从头开始") }
                 }
                 Text("说明：split APK 由系统安装主包时自动带上，只需逐个安装主包。",
                     style = MaterialTheme.typography.bodySmall)
@@ -140,13 +115,13 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
         if (recent.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("最近备份", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                if (recent.size > 3) TextButton(onClick = { showAll = !showAll }) {
-                    Text(if (showAll) "收起" else "查看全部")
+                if (recent.size > 3) TextButton(onClick = { vm.restoreShowAll = !vm.restoreShowAll }) {
+                    Text(if (vm.restoreShowAll) "收起" else "查看全部")
                 }
             }
-            (if (showAll) recent else recent.take(3)).forEach { b ->
+            (if (vm.restoreShowAll) recent else recent.take(3)).forEach { b ->
                 Row(Modifier.fillMaxWidth().glass()
-                    .clickable(enabled = !opening && !vm.restoreBusy, onClickLabel = "恢复此备份") { open(b.uri) }
+                    .clickable(enabled = !opening && !vm.restoreBusy, onClickLabel = "恢复此备份") { vm.openRestorePackage(b.uri) }
                     .padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.History, null, tint = Primary)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
@@ -162,21 +137,3 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
     }
 }
 
-private data class RecentBackup(val uri: android.net.Uri, val name: String, val time: String, val size: String)
-
-/** 只读查询本应用写入的备份包；重装后系统可能不再返回旧文件，此时用上方按钮手动选择 */
-private fun queryRecentBackups(ctx: android.content.Context): List<RecentBackup> = runCatching {
-    val base = MediaStore.Downloads.EXTERNAL_CONTENT_URI
-    val out = mutableListOf<RecentBackup>()
-    ctx.contentResolver.query(base,
-        arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
-            MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.SIZE),
-        "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?", arrayOf("huxiao-backup-%.zip"),
-        "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { c ->
-        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
-        while (c.moveToNext()) out += RecentBackup(ContentUris.withAppendedId(base, c.getLong(0)),
-            c.getString(1), fmt.format(Date(c.getLong(2) * 1000)),
-            android.text.format.Formatter.formatShortFileSize(ctx, c.getLong(3)))
-    }
-    out
-}.getOrDefault(emptyList())

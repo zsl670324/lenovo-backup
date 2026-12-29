@@ -23,6 +23,9 @@ import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.io.File
+import android.content.ContentUris
+import android.provider.MediaStore
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -57,6 +60,71 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var restoreBusy by mutableStateOf(false)
     var restorePercent by mutableStateOf(0)
     var restoreProgressText by mutableStateOf("")
+    // 恢复页状态放 ViewModel：切 tab 时页面移出组合，remember 状态会丢、协程会被取消
+    var restorePkg by mutableStateOf<BackupPackage?>(null)
+    var restoreError by mutableStateOf("")
+    var restoreOpening by mutableStateOf(false)
+    var apkToInstall by mutableStateOf<File?>(null)
+    var apkInstallIdx by mutableStateOf(0)
+    var recentBackups by mutableStateOf<List<RecentBackup>>(emptyList())
+    var restoreShowAll by mutableStateOf(false)
+
+    // 说明页更新检查状态同样放 ViewModel，切页不丢
+    var updateStatus by mutableStateOf("")
+    var updateChecking by mutableStateOf(false)
+
+    /** 打开备份包（解压整个 zip）：IO 线程执行，结果回填 ViewModel，切页不中断。 */
+    fun openRestorePackage(uri: Uri) {
+        if (restoreOpening || restoreBusy) return
+        restoreOpening = true
+        viewModelScope.launch {
+            try {
+                val opened = withContext(Dispatchers.IO) {
+                    RestoreManager.openPackage(getApplication(), uri)
+                }
+                restorePkg = opened; restoreError = ""
+                restoreResults = emptyList(); restoreDetail = ""; apkInstallIdx = 0
+            } catch (e: Exception) {
+                restoreError = "打开备份包失败：${e.message}"; restorePkg = null
+            } finally { restoreOpening = false }
+        }
+    }
+
+    fun loadRecentBackups() {
+        viewModelScope.launch(Dispatchers.IO) {
+            recentBackups = queryRecentBackups(getApplication())
+        }
+    }
+
+    fun checkUpdate(currentVersion: String) {
+        if (updateChecking) return
+        updateChecking = true; updateStatus = "正在检查更新…"
+        viewModelScope.launch {
+            var err: String? = null
+            val info = withContext(Dispatchers.IO) {
+                UpdateManager.check(currentVersion) { err = it }
+            }
+            when {
+                err != null -> updateStatus = err!!
+                info == null -> updateStatus = "已是最新版本 v$currentVersion"
+                else -> {
+                    updateStatus = "发现新版本 v${info.version}，正在下载…"
+                    withContext(Dispatchers.IO) {
+                        UpdateManager.downloadAndInstall(getApplication(), info,
+                            onProgress = { p ->
+                                viewModelScope.launch(Dispatchers.Main) {
+                                    updateStatus = "下载 v${info.version}：$p%"
+                                }
+                            },
+                            onError = { msg ->
+                                viewModelScope.launch(Dispatchers.Main) { updateStatus = msg }
+                            })
+                    }
+                }
+            }
+            updateChecking = false
+        }
+    }
 
     fun loadApps() {
         if (apps.isNotEmpty()) return
@@ -149,3 +217,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 }
+
+data class RecentBackup(val uri: Uri, val name: String, val time: String, val size: String)
+
+/** 只读查询本应用写入的备份包；重装后系统可能不再返回旧文件，此时手动选择 */
+private fun queryRecentBackups(ctx: Context): List<RecentBackup> = runCatching {
+    val base = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+    val out = mutableListOf<RecentBackup>()
+    ctx.contentResolver.query(base,
+        arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.SIZE),
+        "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?", arrayOf("huxiao-backup-%.zip"),
+        "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { c ->
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+        while (c.moveToNext()) out += RecentBackup(ContentUris.withAppendedId(base, c.getLong(0)),
+            c.getString(1), fmt.format(Date(c.getLong(2) * 1000)),
+            android.text.format.Formatter.formatShortFileSize(ctx, c.getLong(3)))
+    }
+    out
+}.getOrDefault(emptyList())

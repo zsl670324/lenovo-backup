@@ -16,13 +16,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import cc.huxiao.backup.UpdateManager
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import cc.huxiao.backup.MainViewModel
 
 @Composable
-fun InfoScreen(modifier: Modifier) {
+fun InfoScreen(vm: MainViewModel, modifier: Modifier) {
     Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("关于", style = MaterialTheme.typography.titleLarge)
@@ -36,7 +33,7 @@ fun InfoScreen(modifier: Modifier) {
             "文件名 huxiao-backup-<时间戳>.zip。建议定期把 zip 拷到电脑或网盘。")
         Fold("SHA-256 校验", "记录备份校验和", Icons.Filled.Info, Primary,
             "备份包内 manifest.json 含设备信息、各项清单与 SHA-256 校验和；备份完成后显示 zip 的 SHA-256，可自行比对。")
-        UpdateSection()
+        UpdateSection(vm)
         Text("规划中（未实现）：Shizuku/无线调试档（可备份部分应用数据）、Root 完全体档。",
             color = TextSub, style = MaterialTheme.typography.bodySmall)
     }
@@ -60,41 +57,17 @@ private fun Fold(title: String, sub: String, icon: ImageVector, tint: Color, bod
 }
 
 @Composable
-fun UpdateSection() {
+fun UpdateSection(vm: MainViewModel) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var status by remember { mutableStateOf("") }
-    var checking by remember { mutableStateOf(false) }
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.1.1"
-        } catch (e: Exception) { "1.1.1" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.1.2"
+        } catch (e: Exception) { "1.1.2" }
     }
     OutlinedButton(
-        onClick = {
-            checking = true; status = "正在检查更新…"
-            scope.launch {
-                var err: String? = null
-                val info = withContext(Dispatchers.IO) {
-                    UpdateManager.check(current) { err = it }
-                }
-                when {
-                    err != null -> { status = err!!; checking = false }
-                    info == null -> { status = "已是最新版本 v$current"; checking = false }
-                    else -> {
-                        status = "发现新版本 v${info.version}，正在下载…"
-                        withContext(Dispatchers.IO) {
-                            UpdateManager.downloadAndInstall(context, info,
-                                onProgress = { p -> status = "下载 v${info.version}：$p%" },
-                                onError = { status = it })
-                        }
-                        checking = false
-                    }
-                }
-            }
-        },
-        enabled = !checking,
+        onClick = { vm.checkUpdate(current) },
+        enabled = !vm.updateChecking,
         modifier = Modifier.fillMaxWidth()
     ) { Text("检查更新（当前 v$current）") }
-    if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodySmall)
+    if (vm.updateStatus.isNotEmpty()) Text(vm.updateStatus, style = MaterialTheme.typography.bodySmall)
 }

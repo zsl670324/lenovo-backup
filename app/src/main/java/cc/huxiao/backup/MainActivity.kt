@@ -65,7 +65,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                 0 -> HomeScreen(vm, modifier, { tab = 1 }, { tab = 2 }, { tab = 3 })
                 1 -> BackupScreen(vm, modifier) { tab = 0 }
                 2 -> RestoreScreen(vm, modifier) { tab = 0 }
-                else -> InfoScreen(modifier)
+                else -> InfoScreen(vm, modifier)
             }
         }
     }
