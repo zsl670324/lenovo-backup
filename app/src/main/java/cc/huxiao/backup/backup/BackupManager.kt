@@ -21,13 +21,16 @@ import java.util.Locale
 /** 本次 MVP：无 root 引擎（第①档） */
 class RootlessEngine(private val ctx: Context) : BackupEngine {
     override val mode = EngineMode.ROOTLESS
-    override suspend fun backupApk(sel: BackupSelection, outDir: File) = runCatching {
+    override suspend fun backupApk(sel: BackupSelection, outDir: File,
+                                   onAppProgress: ((done: Int, total: Int) -> Unit)?) = runCatching {
         val item = ItemManifest("apk", true, "", 0)
         val apps = ApkBackup.listThirdPartyApps(ctx).filter { it.pkg in sel.apkPkgs }
         val apkDir = File(outDir, "apk").apply { mkdirs() }
-        for (app in apps) {
+        onAppProgress?.invoke(0, apps.size)
+        for ((index, app) in apps.withIndex()) {
             val r = ApkBackup.export(ctx, app, apkDir)
             if (r.ok) { for (i in 0 until r.entries.length()) item.add(r.entries.getJSONObject(i)) } else item.fail("应用 ${app.label} 导出失败")
+            onAppProgress?.invoke(index + 1, apps.size)
         }
         if (item.ok) item.detail = "已导出 ${apps.size} 个应用（含 split APK）"
         item
@@ -40,10 +43,6 @@ class RootlessEngine(private val ctx: Context) : BackupEngine {
     override suspend fun backupCallLog(outDir: File) = runCatching {
         CallLogBackup.export(ctx, outDir)
     }.getOrElse { ItemManifest("calllog", false, "通话记录备份失败: ${it.message}", 0) }
-
-    override suspend fun backupSms(outDir: File) = runCatching {
-        SmsBackup.export(ctx, outDir)
-    }.getOrElse { ItemManifest("sms", false, "短信备份失败: ${it.message}", 0) }
 
     override suspend fun backupMedia(outDir: File, sel: BackupSelection) = runCatching {
         MediaBackup.export(ctx, outDir, sel.mediaTreeUris)
@@ -59,19 +58,37 @@ object BackupManager {
 
     /** 在 cacheDir/backup/<ts> 打包，再写入 Downloads/HuxiaoBackup/<ts>.zip */
     suspend fun runBackup(ctx: Context, engine: BackupEngine, sel: BackupSelection,
-                  onProgress: (String) -> Unit): BackupOutcome {
+                  onProgress: (text: String, percent: Int) -> Unit): BackupOutcome {
+        // 百分比按阶段加权：勾选的每个类别 + 打包 Zip + 写入下载目录，共 totalSteps 步
+        val categoryCount = listOf(sel.includeApk, sel.includeContacts,
+            sel.includeCallLog, sel.includeMedia).count { it }
+        val totalSteps = categoryCount + 2
+        var completedSteps = 0
+        var lastPercent = 0
+        fun report(text: String, stepFraction: Float = 0f) {
+            val percent = (((completedSteps + stepFraction) * 100f) / totalSteps)
+                .toInt().coerceIn(0, 100)
+            lastPercent = maxOf(lastPercent, percent) // 只增不减
+            onProgress(text, lastPercent)
+        }
         val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val stage = File(ctx.cacheDir, "backup/$ts").apply { mkdirs() }
         val items = mutableListOf<ItemManifest>()
-        if (sel.includeApk) { onProgress("备份应用 APK…"); items += engine.backupApk(sel, stage) }
-        if (sel.includeContacts) { onProgress("导出通讯录…"); items += engine.backupContacts(stage) }
-        if (sel.includeCallLog) { onProgress("导出通话记录…"); items += engine.backupCallLog(stage) }
-        if (sel.includeSms) { onProgress("导出短信…"); items += engine.backupSms(stage) }
-        if (sel.includeMedia) { onProgress("备份照片/视频/下载文件…"); items += engine.backupMedia(stage, sel) }
+        if (sel.includeApk) {
+            report("备份应用 APK…")
+            items += engine.backupApk(sel, stage) { done, total ->
+                report("备份应用 APK（$done/$total）…",
+                    if (total > 0) done.toFloat() / total else 1f)
+            }
+            completedSteps++
+        }
+        if (sel.includeContacts) { report("导出通讯录…"); items += engine.backupContacts(stage); completedSteps++ }
+        if (sel.includeCallLog) { report("导出通话记录…"); items += engine.backupCallLog(stage); completedSteps++ }
+        if (sel.includeMedia) { report("备份照片/视频/下载文件…"); items += engine.backupMedia(stage, sel); completedSteps++ }
 
         val manifest = JSONObject()
             .put("app", "虎啸备份")
-            .put("app_version", "1.0.0")
+            .put("app_version", "1.1.0")
             .put("backup_mode", engine.mode.name)
             .put("created_at", ts)
             .put("device", JSONObject()
@@ -82,11 +99,12 @@ object BackupManager {
             .put("items", JSONArray(items.map { it.toJson() }))
         File(stage, "manifest.json").writeText(manifest.toString(2))
 
-        onProgress("打包 Zip…")
+        report("打包 Zip…")
         val zip = File(ctx.cacheDir, "backup/huxiao-backup-$ts.zip")
         ZipUtil.zipDir(stage, zip)
+        completedSteps++
 
-        onProgress("写入下载目录…")
+        report("写入下载目录…")
         val name = "huxiao-backup-$ts.zip"
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, name)
@@ -101,6 +119,8 @@ object BackupManager {
         val size = zip.length()
         val sha = HashUtil.sha256(zip)
         stage.deleteRecursively()
+        completedSteps++
+        report("备份完成")
         return BackupOutcome(name, size, sha, items)
     }
 }

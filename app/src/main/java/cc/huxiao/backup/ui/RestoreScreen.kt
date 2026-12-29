@@ -10,6 +10,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import android.content.ContentUris
+import android.provider.MediaStore
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.Alignment
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import cc.huxiao.backup.MainViewModel
 import cc.huxiao.backup.core.ItemManifest
 import cc.huxiao.backup.restore.BackupPackage
@@ -17,27 +28,33 @@ import cc.huxiao.backup.restore.RestoreManager
 import cc.huxiao.backup.restore.RestoreResult
 
 @Composable
-fun RestoreScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
+fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
     val ctx = LocalContext.current
     var pkg by remember { mutableStateOf<BackupPackage?>(null) }
     var error by remember { mutableStateOf("") }
     var apkToInstall by remember { mutableStateOf<java.io.File?>(null) }
 
-    val zipLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            try {
-                pkg = RestoreManager.openPackage(ctx, uri); error = ""
-            } catch (e: Exception) { error = "打开备份包失败：${e.message}"; pkg = null }
-        }
+    fun open(uri: android.net.Uri) {
+        try {
+            pkg = RestoreManager.openPackage(ctx, uri); error = ""; vm.restoreResults = emptyList()
+        } catch (e: Exception) { error = "打开备份包失败：${e.message}"; pkg = null }
     }
 
-    Column(modifier.padding(16.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("恢复备份", style = MaterialTheme.typography.titleLarge)
-        Text("选择一个「虎啸备份」生成的 .zip 备份包，分项恢复。", style = MaterialTheme.typography.bodyMedium)
-        Button(onClick = { zipLauncher.launch(arrayOf("application/zip", "application/octet-stream")) }) {
-            Text("选择备份包（.zip）")
+    val zipLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) open(uri) }
+
+    var recent by remember { mutableStateOf<List<RecentBackup>>(emptyList()) }
+    var showAll by remember { mutableStateOf(false) }
+    LaunchedEffect(vm.busy) { recent = withContext(Dispatchers.IO) { queryRecentBackups(ctx) } }
+
+    Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        PageTitle("恢复备份", onBack)
+        Column(Modifier.fillMaxWidth().glass(28).padding(20.dp), Arrangement.spacedBy(12.dp),
+            Alignment.CenterHorizontally) {
+            Icon(Icons.Filled.FolderOpen, null, Modifier.size(96.dp), tint = Primary)
+            GradientButton("选择备份包（.zip）", Icons.Filled.Folder,
+                { zipLauncher.launch(arrayOf("application/zip", "application/octet-stream")) })
         }
         if (error.isNotEmpty()) Text("❌ $error", color = MaterialTheme.colorScheme.error)
 
@@ -90,7 +107,6 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                 val results = mutableListOf<RestoreResult>()
                 results += RestoreManager.restoreContacts(ctx, p)
                 results += RestoreManager.restoreCallLog(ctx, p)
-                results += RestoreManager.restoreSms(ctx, p)
                 results += RestoreManager.restoreMedia(ctx, p)
                 vm.restoreResults = results
                 vm.restoreBusy = false
@@ -101,5 +117,46 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                 Text("$mark ${labelOf(r.type)}：${r.detail}", style = MaterialTheme.typography.bodySmall)
             }
         }
+
+        if (recent.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("最近备份", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                if (recent.size > 3) TextButton(onClick = { showAll = !showAll }) {
+                    Text(if (showAll) "收起" else "查看全部")
+                }
+            }
+            (if (showAll) recent else recent.take(3)).forEach { b ->
+                Row(Modifier.fillMaxWidth().glass().clickable(onClickLabel = "恢复此备份") { open(b.uri) }
+                    .padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.History, null, tint = Primary)
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        Text(b.time)
+                        Text(b.name, color = TextSub, style = MaterialTheme.typography.bodySmall)
+                        Text(b.size, color = TextSub, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text("恢复", color = Primary)
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
     }
 }
+
+private data class RecentBackup(val uri: android.net.Uri, val name: String, val time: String, val size: String)
+
+/** 只读查询本应用写入的备份包；重装后系统可能不再返回旧文件，此时用上方按钮手动选择 */
+private fun queryRecentBackups(ctx: android.content.Context): List<RecentBackup> = runCatching {
+    val base = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+    val out = mutableListOf<RecentBackup>()
+    ctx.contentResolver.query(base,
+        arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.SIZE),
+        "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?", arrayOf("huxiao-backup-%.zip"),
+        "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { c ->
+        val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+        while (c.moveToNext()) out += RecentBackup(ContentUris.withAppendedId(base, c.getLong(0)),
+            c.getString(1), fmt.format(Date(c.getLong(2) * 1000)),
+            android.text.format.Formatter.formatShortFileSize(ctx, c.getLong(3)))
+    }
+    out
+}.getOrDefault(emptyList())

@@ -32,7 +32,7 @@ object RestoreManager {
         ZipUtil.unzip(tmpZip, dir)
         tmpZip.delete()
         val mf = File(dir, "manifest.json")
-        if (!mf.exists()) throw IllegalStateException("所选压缩包不是「虎啸备份」的备份包（缺少 manifest.json）")
+        if (!mf.exists()) throw IllegalStateException("所选压缩包不是「一键备份」的备份包（缺少 manifest.json）")
         val obj = JSONObject(mf.readText())
         val arr = obj.getJSONArray("items")
         val items = (0 until arr.length()).map { ItemManifest.fromJson(arr.getJSONObject(it)) }
@@ -142,14 +142,6 @@ object RestoreManager {
         } catch (e: Exception) {
             RestoreResult("calllog", false, "通话记录导入失败: ${e.message}")
         }
-    }
-
-    /** 短信恢复：无默认短信角色则明确失败 */
-    fun restoreSms(ctx: Context, pkg: BackupPackage): RestoreResult {
-        val f = File(pkg.dir, "sms.json")
-        if (!f.exists()) return RestoreResult("sms", false, "备份包中没有短信数据")
-        return RestoreResult("sms", false,
-            "恢复短信需要本 App 成为默认短信应用（且恢复后需切回原短信应用），当前 MVP 暂不支持自动写入，短信内容已在备份包 sms.json 中保留。")
     }
 
     /** 媒体写回 Download/HuxiaoBackup-restore/ */

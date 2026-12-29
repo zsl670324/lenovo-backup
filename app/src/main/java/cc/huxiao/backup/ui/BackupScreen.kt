@@ -1,25 +1,32 @@
 package cc.huxiao.backup.ui
 
 import android.Manifest
-import android.app.role.RoleManager
 import android.content.Intent
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.core.graphics.drawable.toBitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import cc.huxiao.backup.MainViewModel
-import cc.huxiao.backup.backup.SmsBackup
 
 @Composable
-fun BackupScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
+fun BackupScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
     val ctx = LocalContext.current
     LaunchedEffect(Unit) { vm.loadApps() }
 
@@ -52,97 +59,94 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
         }
     }
 
-    // 默认短信应用角色
-    val roleLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.StartActivityForResult()) { }
-
-    Column(modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("备份内容", style = MaterialTheme.typography.titleLarge)
-        Row(verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Checkbox(vm.includeMedia, { vm.includeMedia = it })
-            Text("照片/视频/文件")
-            TextButton(onClick = { treeLauncher.launch(null) }) { Text("添加目录") }
-        }
-        if (vm.mediaTreeLabels.isEmpty()) {
-            Text("目录：未选择（可添加多个文件夹）", style = MaterialTheme.typography.bodySmall)
-        } else {
-            vm.mediaTreeLabels.forEachIndexed { i, label ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("目录${i + 1}：$label", style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f))
-                    TextButton(onClick = {
-                        vm.mediaTreeUris = vm.mediaTreeUris.filterIndexed { j, _ -> j != i }
-                        vm.mediaTreeLabels = vm.mediaTreeLabels.filterIndexed { j, _ -> j != i }
-                    }) { Text("移除") }
+    Column(modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        PageTitle("备份内容", onBack)
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            item {
+                Column(Modifier.fillMaxWidth().glass().padding(8.dp)) {
+                    Text("数据备份", Modifier.padding(8.dp), style = MaterialTheme.typography.titleMedium)
+                    CheckRow("照片 / 视频 / 文件", Icons.Filled.Folder, vm.includeMedia) { vm.includeMedia = it }
+                    TextButton(onClick = { treeLauncher.launch(null) }) { Text("添加目录") }
+                    vm.mediaTreeLabels.forEachIndexed { i, label ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("目录${i + 1}：$label", Modifier.weight(1f).padding(start = 16.dp),
+                                style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = {
+                                vm.mediaTreeUris = vm.mediaTreeUris.filterIndexed { j, _ -> j != i }
+                                vm.mediaTreeLabels = vm.mediaTreeLabels.filterIndexed { j, _ -> j != i }
+                            }) { Text("移除") }
+                        }
+                    }
+                    CheckRow("通讯录（vCard）", Icons.Filled.Person, vm.includeContacts) { vm.includeContacts = it }
+                    CheckRow("通话记录（JSON）", Icons.Filled.Phone, vm.includeCallLog) { vm.includeCallLog = it }
                 }
             }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Checkbox(vm.includeContacts, { vm.includeContacts = it })
-            Text("通讯录（vCard）")
-        }
-        Row(verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Checkbox(vm.includeCallLog, { vm.includeCallLog = it })
-            Text("通话记录（JSON）")
-        }
-        Row(verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Checkbox(vm.includeSms, { vm.includeSms = it })
-            Text("短信（JSON）")
-        }
-        if (vm.includeSms) {
-            val held = SmsBackup.isDefaultSms(ctx)
-            if (held) {
-                Text("✅ 已是默认短信应用，可以备份短信", style = MaterialTheme.typography.bodySmall)
-            } else if (SmsBackup.canRequestRole(ctx)) {
-                Text("短信读取需要临时成为默认短信应用（备份后可切回）。",
-                    style = MaterialTheme.typography.bodySmall)
-                Button(onClick = {
-                    SmsBackup.roleIntent(ctx)?.let { roleLauncher.launch(it) }
-                }) { Text("设为默认短信应用") }
-            } else {
-                Text("❌ 本机不支持短信角色，无法备份短信。", style = MaterialTheme.typography.bodySmall)
+            item {
+                Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Text("应用备份（${vm.selectedPkgs.size}/${vm.apps.size} 已选）",
+                        style = MaterialTheme.typography.titleMedium)
+                    Row {
+                        TextButton(onClick = { vm.selectedPkgs = vm.apps.map { it.pkg }.toSet() }) { Text("全选") }
+                        TextButton(onClick = { vm.selectedPkgs = emptySet() }) { Text("清空") }
+                    }
+                    if (vm.appsLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
             }
-        }
-
-        HorizontalDivider()
-        Text("应用（${vm.selectedPkgs.size}/${vm.apps.size} 已选，全选后点「开始备份」）",
-            style = MaterialTheme.typography.titleMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { vm.selectedPkgs = vm.apps.map { it.pkg }.toSet() }) { Text("全选") }
-            TextButton(onClick = { vm.selectedPkgs = emptySet() }) { Text("清空") }
-        }
-        if (vm.appsLoading) { LinearProgressIndicator(modifier.fillMaxWidth()) }
-        LazyColumn(modifier.weight(1f)) {
             items(vm.apps, key = { it.pkg }) { app ->
-                Row(verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                    Checkbox(app.pkg in vm.selectedPkgs, { vm.togglePkg(app.pkg) })
+                Row(Modifier.fillMaxWidth().glass(20)
+                    .toggleable(app.pkg in vm.selectedPkgs, role = Role.Checkbox) { vm.togglePkg(app.pkg) }
+                    .padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(app.pkg in vm.selectedPkgs, null)
+                    AppIcon(app.pkg)
                     Column(Modifier.weight(1f)) {
                         Text(app.label, style = MaterialTheme.typography.bodyMedium)
-                        Text("${app.pkg}  v${app.versionName} (${app.versionCode})" +
-                                if (app.sourceDirs.size > 1) "  [${app.sourceDirs.size} 个 APK]" else "",
-                            style = MaterialTheme.typography.bodySmall)
+                        Text(app.pkg, color = TextSub, style = MaterialTheme.typography.bodySmall)
+                        Text("v${app.versionName} (${app.versionCode}) · ${app.sourceDirs.size} 个 APK",
+                            color = TextSub, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
+            item { BackupStatus(vm) }
         }
-        Button(onClick = { vm.startBackup() }, enabled = !vm.busy, modifier = Modifier.fillMaxWidth()) {
-            Text(if (vm.busy) "备份中…" else "开始备份")
-        }
+        GradientButton(if (vm.busy) "备份中…" else "开始备份", Icons.Filled.PlayArrow,
+            { vm.startBackup() }, Modifier.padding(bottom = 4.dp), enabled = !vm.busy)
+        // 列表滚动时也能看到进度和提示（底部固定区域，不随 LazyColumn 滚动）
         if (vm.busy) {
-            LinearProgressIndicator(modifier.fillMaxWidth())
-            Text(vm.progressText, style = MaterialTheme.typography.bodySmall)
-        }
-        if (vm.backupDetail.isNotEmpty()) {
-            Text(vm.backupDetail, style = MaterialTheme.typography.bodySmall)
-            vm.backupItems.forEach {
-                val mark = if (it.ok) "✅" else "❌"
-                Text("$mark ${labelOf(it.type)}：${it.detail}", style = MaterialTheme.typography.bodySmall)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${vm.progressPercent}%", style = MaterialTheme.typography.headlineMedium,
+                    color = Primary)
+                Spacer(Modifier.width(12.dp))
+                Text(vm.progressText, color = TextSub, style = MaterialTheme.typography.bodyMedium)
             }
+            LinearProgressIndicator(progress = vm.progressPercent / 100f,
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
+        } else {
+            val hint = vm.backupDetail.substringBefore("\n")
+            if (hint.isNotEmpty()) Text(hint, color = TextSub, style = MaterialTheme.typography.bodySmall)
         }
+    }
+}
+
+@Composable
+private fun CheckRow(label: String, icon: ImageVector, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .toggleable(checked, role = Role.Checkbox, onValueChange = onChange).padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked, null)
+        Icon(icon, null, Modifier.padding(horizontal = 12.dp), tint = Primary)
+        Text(label)
+    }
+}
+
+@Composable
+private fun AppIcon(pkg: String) {
+    val ctx = LocalContext.current
+    val icon by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, pkg) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { ctx.packageManager.getApplicationIcon(pkg).toBitmap(96, 96).asImageBitmap() }.getOrNull()
+        }
+    }
+    Box(Modifier.padding(horizontal = 12.dp).size(40.dp)) {
+        icon?.let { Image(it, null, Modifier.fillMaxSize()) }
     }
 }

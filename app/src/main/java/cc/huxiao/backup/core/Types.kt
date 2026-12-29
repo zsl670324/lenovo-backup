@@ -38,7 +38,6 @@ data class BackupSelection(
     val apkPkgs: Set<String> = emptySet(),
     val includeContacts: Boolean = false,
     val includeCallLog: Boolean = false,
-    val includeSms: Boolean = false,
     val includeMedia: Boolean = false,
     val mediaTreeUris: List<android.net.Uri> = emptyList(),
 )
@@ -48,9 +47,9 @@ enum class EngineMode(val label: String) { ROOTLESS("无 root"), SHIZUKU("Shizuk
 /** 备份引擎接口：第②③档未来按此接入，本次只实现 ROOTLESS */
 interface BackupEngine {
     val mode: EngineMode
-    suspend fun backupApk(sel: BackupSelection, outDir: java.io.File): ItemManifest = ItemManifest("apk", false, "当前引擎不支持", 0)
+    suspend fun backupApk(sel: BackupSelection, outDir: java.io.File,
+                          onAppProgress: ((done: Int, total: Int) -> Unit)? = null): ItemManifest = ItemManifest("apk", false, "当前引擎不支持", 0)
     suspend fun backupContacts(outDir: java.io.File): ItemManifest = ItemManifest("contacts", false, "当前引擎不支持", 0)
     suspend fun backupCallLog(outDir: java.io.File): ItemManifest = ItemManifest("calllog", false, "当前引擎不支持", 0)
-    suspend fun backupSms(outDir: java.io.File): ItemManifest = ItemManifest("sms", false, "当前引擎不支持", 0)
     suspend fun backupMedia(outDir: java.io.File, sel: BackupSelection): ItemManifest = ItemManifest("media", false, "当前引擎不支持", 0)
 }

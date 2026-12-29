@@ -29,7 +29,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var includeApk by mutableStateOf(true)
     var includeContacts by mutableStateOf(true)
     var includeCallLog by mutableStateOf(true)
-    var includeSms by mutableStateOf(false)
     var includeMedia by mutableStateOf(true)
     var mediaTreeUris by mutableStateOf<List<Uri>>(emptyList())
     var mediaTreeLabels by mutableStateOf<List<String>>(emptyList())
@@ -43,6 +42,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // 状态
     var busy by mutableStateOf(false)
     var progressText by mutableStateOf("")
+    var progressPercent by mutableStateOf(0)
     var lastBackupText by mutableStateOf(prefs.getString("last_backup", "尚未备份") ?: "尚未备份")
     var backupDone by mutableStateOf(false)
     var backupItems by mutableStateOf<List<ItemManifest>>(emptyList())
@@ -70,18 +70,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (busy) return
         if (includeApk && selectedPkgs.isEmpty()) { backupDetail = "请至少勾选一个要备份的应用"; return }
         busy = true
+        progressPercent = 0
         backupDone = false
         backupItems = emptyList()
         backupDetail = ""
         val sel = BackupSelection(
             includeApk = includeApk, apkPkgs = selectedPkgs,
             includeContacts = includeContacts, includeCallLog = includeCallLog,
-            includeSms = includeSms, includeMedia = includeMedia, mediaTreeUris = mediaTreeUris)
+            includeMedia = includeMedia, mediaTreeUris = mediaTreeUris)
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val engine = RootlessEngine(getApplication())
-                val outcome = BackupManager.runBackup(getApplication(), engine, sel) {
-                    viewModelScope.launch(Dispatchers.Main) { progressText = it }
+                val outcome = BackupManager.runBackup(getApplication(), engine, sel) { text, percent ->
+                    viewModelScope.launch(Dispatchers.Main) {
+                        progressText = text
+                        progressPercent = percent
+                    }
                 }
                 val sizeText = android.text.format.Formatter.formatShortFileSize(getApplication(), outcome.zipSize)
                 lastBackupText = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date()) +
@@ -95,6 +99,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 busy = false
                 progressText = ""
+                progressPercent = 0
             }
         }
     }
