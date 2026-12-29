@@ -17,6 +17,10 @@ import cc.huxiao.backup.core.ItemManifest
 import cc.huxiao.backup.restore.BackupPackage
 import cc.huxiao.backup.restore.RestoreManager
 import cc.huxiao.backup.restore.RestoreResult
+import cc.huxiao.backup.shizuku.ShizukuInstaller
+import android.content.Intent
+import android.content.pm.PackageManager
+import rikka.shizuku.Shizuku
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -44,6 +48,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var selectedPkgs by mutableStateOf<Set<String>>(emptySet())
     var appsLoading by mutableStateOf(false)
+    var showSystemApps by mutableStateOf(false)
 
     // 状态
     var busy by mutableStateOf(false)
@@ -72,6 +77,138 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // 说明页更新检查状态同样放 ViewModel，切页不丢
     var updateStatus by mutableStateOf("")
     var updateChecking by mutableStateOf(false)
+
+    // Shizuku 状态与静默安装进度（ViewModel 持有，切页不丢）
+    var shizukuState by mutableStateOf(ShizukuInstaller.State.NOT_RUNNING)
+    var installBusy by mutableStateOf(false)
+    var installPercent by mutableStateOf(0)
+    var installText by mutableStateOf("")
+    var installFailures by mutableStateOf<List<String>>(emptyList())
+    var installSummary by mutableStateOf("")
+    private var failedPkgs: Set<String> = emptySet()
+
+    private val permissionListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
+        refreshShizuku()
+    }
+    private val binderReceivedListener = Shizuku.OnBinderReceivedListener { refreshShizuku() }
+    private val binderDeadListener = Shizuku.OnBinderDeadListener { refreshShizuku() }
+
+    init {
+        runCatching {
+            Shizuku.addRequestPermissionResultListener(permissionListener)
+            Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
+            Shizuku.addBinderDeadListener(binderDeadListener)
+        }
+        refreshShizuku()
+    }
+
+    override fun onCleared() {
+        runCatching {
+            Shizuku.removeRequestPermissionResultListener(permissionListener)
+            Shizuku.removeBinderReceivedListener(binderReceivedListener)
+            Shizuku.removeBinderDeadListener(binderDeadListener)
+        }
+        super.onCleared()
+    }
+
+    fun refreshShizuku() {
+        shizukuState = ShizukuInstaller.state(getApplication())
+    }
+
+    /** 未授权时申请；未运行/未安装时打开 Shizuku 管理器引导启动。 */
+    fun requestShizuku() {
+        refreshShizuku()
+        when (shizukuState) {
+            ShizukuInstaller.State.NOT_GRANTED ->
+                runCatching { Shizuku.requestPermission(ShizukuInstaller.REQUEST_CODE) }
+            ShizukuInstaller.State.NOT_RUNNING, ShizukuInstaller.State.NOT_INSTALLED,
+            ShizukuInstaller.State.PRE_V11 -> {
+                val ctx = getApplication<Application>()
+                val intent = ctx.packageManager
+                    .getLaunchIntentForPackage(ShizukuInstaller.MANAGER_PACKAGE)
+                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (intent != null) runCatching { ctx.startActivity(intent) }
+            }
+            ShizukuInstaller.State.READY -> {}
+        }
+    }
+
+    /**
+     * Shizuku 一键全部安装：按包分组（base + split 一次 pm install-multiple），
+     * IO 线程逐包执行，进度/失败清单回填 ViewModel。retryOnly=true 时只重试上次失败的包。
+     */
+    fun startShizukuInstall(pkg: BackupPackage, retryOnly: Boolean = false) {
+        if (installBusy) return
+        refreshShizuku()
+        if (shizukuState != ShizukuInstaller.State.READY) {
+            installSummary = ShizukuInstaller.statusText(shizukuState)
+            return
+        }
+        val apkItem = pkg.items.firstOrNull { it.type == "apk" }
+        if (apkItem == null || !apkItem.ok) { installSummary = "备份包中没有应用数据"; return }
+        // 按 package 分组，组内主包在前、split 在后
+        val groups = linkedMapOf<String, MutableList<Pair<String, File>>>()
+        for (i in 0 until apkItem.entries.length()) {
+            val e = apkItem.entries.getJSONObject(i)
+            val name = e.optString("package").ifEmpty { e.optString("label") }
+            val f = File(pkg.dir, e.getString("path"))
+            groups.getOrPut(name) { mutableListOf() }
+                .add(e.optString("label").ifEmpty { name } to f)
+        }
+        val targets = groups.entries.filter { !retryOnly || it.key in failedPkgs }
+        if (targets.isEmpty()) { installSummary = "没有可安装的应用"; return }
+
+        installBusy = true
+        installPercent = 0
+        installFailures = emptyList()
+        installSummary = ""
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            var okCount = 0
+            val failures = mutableListOf<String>()
+            val newFailed = mutableSetOf<String>()
+            var conn: android.content.ServiceConnection? = null
+            try {
+                installText = "正在连接 Shizuku 服务…"
+                val bound = withContext(Dispatchers.IO) { ShizukuInstaller.bind(ctx) }
+                if (bound == null) {
+                    installSummary = "连接 Shizuku 服务失败：请确认 Shizuku 正在运行且已授权后重试"
+                    return@launch
+                }
+                val (binder, connection) = bound
+                conn = connection
+                targets.forEachIndexed { idx, (pkgName, files) ->
+                    val label = files.first().first
+                    installText = "正在安装 $label（${idx + 1}/${targets.size}）…"
+                    installPercent = idx * 100 / targets.size
+                    val result = withContext(Dispatchers.IO) {
+                        val existing = files.map { it.second }.filter { it.exists() }
+                        if (existing.isEmpty()) {
+                            ShizukuInstaller.InstallResult(false, "APK 文件不存在")
+                        } else {
+                            val staged = ShizukuInstaller.stageApks(ctx, existing)
+                            ShizukuInstaller.install(binder, staged.map { it.absolutePath })
+                        }
+                    }
+                    if (result.ok) okCount++ else {
+                        newFailed += pkgName
+                        failures += "$label：${result.output.lineSequence().lastOrNull { it.isNotBlank() } ?: "安装失败"}"
+                    }
+                    installPercent = (idx + 1) * 100 / targets.size
+                }
+                installText = "安装完成"
+                installSummary = "成功 $okCount 个，失败 ${failures.size} 个（共 ${targets.size} 个）"
+            } catch (e: Exception) {
+                installSummary = "静默安装中断：${e.message}"
+            } finally {
+                failedPkgs = newFailed
+                installFailures = failures
+                withContext(Dispatchers.IO) { ShizukuInstaller.clearStaged(ctx) }
+                conn?.let { ShizukuInstaller.unbind(ctx, it) }
+                installBusy = false
+            }
+        }
+    }
 
     /** 打开备份包（解压整个 zip）：IO 线程执行，结果回填 ViewModel，切页不中断。 */
     fun openRestorePackage(uri: Uri) {
@@ -130,7 +267,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (apps.isNotEmpty()) return
         appsLoading = true
         viewModelScope.launch(Dispatchers.IO) {
-            apps = ApkBackup.listThirdPartyApps(getApplication())
+            apps = ApkBackup.listAllApps(getApplication())
             appsLoading = false
         }
     }

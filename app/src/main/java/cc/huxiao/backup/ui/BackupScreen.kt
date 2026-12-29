@@ -82,24 +82,38 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
                 }
             }
             item {
+                val visibleCount = vm.apps.count { vm.showSystemApps || !it.isSystem }
                 Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                    Text("应用备份（${vm.selectedPkgs.size}/${vm.apps.size} 已选）",
+                    Text("应用备份（${vm.selectedPkgs.size}/$visibleCount 已选）",
                         style = MaterialTheme.typography.titleMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("显示系统应用", Modifier.weight(1f))
+                        Switch(checked = vm.showSystemApps,
+                            onCheckedChange = { vm.showSystemApps = it })
+                    }
                     Row {
-                        TextButton(onClick = { vm.selectedPkgs = vm.apps.map { it.pkg }.toSet() }) { Text("全选") }
+                        TextButton(onClick = {
+                            vm.selectedPkgs = vm.apps
+                                .filter { vm.showSystemApps || !it.isSystem }
+                                .map { it.pkg }.toSet()
+                        }) { Text("全选") }
                         TextButton(onClick = { vm.selectedPkgs = emptySet() }) { Text("清空") }
                     }
                     if (vm.appsLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             }
-            items(vm.apps, key = { it.pkg }) { app ->
+            items(vm.apps.filter { vm.showSystemApps || !it.isSystem }, key = { it.pkg }) { app ->
                 Row(Modifier.fillMaxWidth().glass(20)
                     .toggleable(app.pkg in vm.selectedPkgs, role = Role.Checkbox) { vm.togglePkg(app.pkg) }
                     .padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(app.pkg in vm.selectedPkgs, null)
                     AppIcon(app.pkg)
                     Column(Modifier.weight(1f)) {
-                        Text(app.label, style = MaterialTheme.typography.bodyMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(app.label, style = MaterialTheme.typography.bodyMedium)
+                            if (app.isSystem) Text("  系统", color = Primary,
+                                style = MaterialTheme.typography.bodySmall)
+                        }
                         Text(app.pkg, color = TextSub, style = MaterialTheme.typography.bodySmall)
                         Text("v${app.versionName} (${app.versionCode}) · ${app.sourceDirs.size} 个 APK",
                             color = TextSub, style = MaterialTheme.typography.bodySmall)

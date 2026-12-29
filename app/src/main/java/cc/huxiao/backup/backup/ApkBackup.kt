@@ -12,17 +12,18 @@ import java.io.File
 data class InstalledApp(
     val pkg: String, val label: String, val versionName: String,
     val versionCode: Long, val icon: Drawable?, val sourceDirs: List<String>,
+    val isSystem: Boolean = false,
 )
 
 object ApkBackup {
-    fun listThirdPartyApps(ctx: Context): List<InstalledApp> {
+    /** 列出全部应用（含系统应用，isSystem 标记）；界面默认只显示用户应用。 */
+    fun listAllApps(ctx: Context): List<InstalledApp> {
         val pm = ctx.packageManager
         val flags = PackageManager.GET_META_DATA
         val self = ctx.packageName
         val out = mutableListOf<InstalledApp>()
         for (info in pm.getInstalledPackages(flags)) {
             val ai = info.applicationInfo ?: continue
-            if (ai.flags and ApplicationInfo.FLAG_SYSTEM != 0) continue
             if (ai.packageName == self) continue
             out += InstalledApp(
                 pkg = ai.packageName,
@@ -31,9 +32,10 @@ object ApkBackup {
                 versionCode = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong(),
                 icon = ai.loadIcon(pm),
                 sourceDirs = listOfNotNull(ai.sourceDir) + (ai.splitSourceDirs?.toList() ?: emptyList()),
+                isSystem = ai.flags and ApplicationInfo.FLAG_SYSTEM != 0,
             )
         }
-        return out.sortedBy { it.label }
+        return out.sortedWith(compareBy({ it.isSystem }, { it.label }))
     }
 
     fun export(ctx: Context, app: InstalledApp, outDir: File): ItemManifest {
@@ -54,6 +56,7 @@ object ApkBackup {
                     .put("versionName", app.versionName)
                     .put("versionCode", app.versionCode)
                     .put("isSplit", idx > 0)
+                    .put("isSystem", app.isSystem)
                     .put("size", dest.length())
                     .put("sha256", HashUtil.sha256(dest)))
                 idx++

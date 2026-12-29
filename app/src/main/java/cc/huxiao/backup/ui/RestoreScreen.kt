@@ -16,6 +16,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.ui.Alignment
 import cc.huxiao.backup.MainViewModel
 import cc.huxiao.backup.restore.RestoreManager
+import cc.huxiao.backup.shizuku.ShizukuInstaller
 
 @Composable
 fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
@@ -29,7 +30,7 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
     val zipLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.openRestorePackage(uri) }
 
-    LaunchedEffect(vm.busy) { vm.loadRecentBackups() }
+    LaunchedEffect(vm.busy) { vm.loadRecentBackups(); vm.refreshShizuku() }
 
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -66,6 +67,47 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
                         Text("允许安装未知应用")
                     }
                 }
+                // Shizuku 静默批量安装（未就绪时降级为下方逐个安装）
+                Text(ShizukuInstaller.statusText(vm.shizukuState),
+                    style = MaterialTheme.typography.bodySmall, color = TextSub)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { vm.startShizukuInstall(p) },
+                        enabled = vm.shizukuState == ShizukuInstaller.State.READY &&
+                            !vm.installBusy && !opening) {
+                        Text(if (vm.installBusy) "静默安装中…" else "Shizuku 一键全部安装")
+                    }
+                    if (vm.shizukuState != ShizukuInstaller.State.READY) {
+                        OutlinedButton(onClick = { vm.requestShizuku() }, enabled = !vm.installBusy) {
+                            Text(when (vm.shizukuState) {
+                                ShizukuInstaller.State.NOT_GRANTED -> "申请 Shizuku 授权"
+                                ShizukuInstaller.State.NOT_INSTALLED -> "未安装 Shizuku"
+                                else -> "打开 Shizuku"
+                            })
+                        }
+                    }
+                    if (vm.installFailures.isNotEmpty() && !vm.installBusy) {
+                        OutlinedButton(onClick = { vm.startShizukuInstall(p, retryOnly = true) }) {
+                            Text("重试失败的 ${vm.installFailures.size} 个")
+                        }
+                    }
+                }
+                if (vm.installBusy) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("${vm.installPercent}%", style = MaterialTheme.typography.headlineMedium,
+                            color = Primary)
+                        Spacer(Modifier.width(12.dp))
+                        Text(vm.installText, color = TextSub,
+                            style = MaterialTheme.typography.bodyMedium)
+                    }
+                    LinearProgressIndicator(progress = vm.installPercent / 100f,
+                        modifier = Modifier.fillMaxWidth())
+                }
+                if (vm.installSummary.isNotEmpty())
+                    Text(vm.installSummary, style = MaterialTheme.typography.bodySmall)
+                vm.installFailures.forEach { f ->
+                    Text("❌ $f", color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall)
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
                         if (vm.apkInstallIdx < n) {
@@ -81,12 +123,12 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
                             }
                             vm.apkInstallIdx++
                         }
-                    }, enabled = RestoreManager.canInstallApps(ctx) && vm.apkInstallIdx < n) {
+                    }, enabled = RestoreManager.canInstallApps(ctx) && vm.apkInstallIdx < n && !vm.installBusy && !opening) {
                         Text(if (vm.apkInstallIdx < n) "安装下一个（${vm.apkInstallIdx + 1}/$n）" else "已完成")
                     }
                     TextButton(onClick = { vm.apkInstallIdx = 0 }) { Text("从头开始") }
                 }
-                Text("说明：split APK 由系统安装主包时自动带上，只需逐个安装主包。",
+                Text("说明：Shizuku 就绪时可一键静默装完全部（含 split）；未就绪时逐个安装主包，split 由系统自动带上。",
                     style = MaterialTheme.typography.bodySmall)
             }
 

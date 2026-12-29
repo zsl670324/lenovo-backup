@@ -1,0 +1,161 @@
+package cc.huxiao.backup.shizuku
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.Binder
+import android.os.IBinder
+import android.os.Parcel
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import rikka.shizuku.Shizuku
+import java.io.File
+import kotlin.coroutines.resume
+
+/**
+ * Shizuku 静默安装。
+ *
+ * Shizuku API 13.1.5 的 Shizuku.newProcess 已私有化（官方要求改用 UserService），
+ * 因此这里用 UserService：服务进程以 shell（uid 2000）或 root 身份运行，
+ * 在其中执行 `pm install-multiple -r -t <apk...>` 一次装完同包的 base + split。
+ * 通信用裸 Binder transact（不用 AIDL，避免引入 aidl 构建配置）：
+ * 客户端 writeStringArray(paths)，服务端回 writeInt(exitCode) + writeString(output)。
+ */
+object ShizukuInstaller {
+
+    const val MANAGER_PACKAGE = "moe.shizuku.privileged.api"
+    const val REQUEST_CODE = 1001
+    const val TRANSACTION_INSTALL = 1
+    private const val TRANSACTION_DESTROY = 16777115
+
+    enum class State { NOT_INSTALLED, NOT_RUNNING, PRE_V11, NOT_GRANTED, READY }
+
+    fun isManagerInstalled(ctx: Context): Boolean = runCatching {
+        ctx.packageManager.getPackageInfo(MANAGER_PACKAGE, 0); true
+    }.getOrDefault(false)
+
+    /** 当前 Shizuku 状态。pingBinder 为 false 时不能调其他 Shizuku 方法（会抛异常）。 */
+    fun state(ctx: Context): State {
+        if (!Shizuku.pingBinder()) {
+            return if (isManagerInstalled(ctx)) State.NOT_RUNNING else State.NOT_INSTALLED
+        }
+        return runCatching {
+            when {
+                Shizuku.isPreV11() -> State.PRE_V11
+                Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED -> State.READY
+                else -> State.NOT_GRANTED
+            }
+        }.getOrDefault(State.NOT_RUNNING)
+    }
+
+    fun statusText(state: State): String = when (state) {
+        State.NOT_INSTALLED -> "未安装 Shizuku：安装并启动后可一键静默安装全部应用；未就绪时仍可逐个安装。"
+        State.NOT_RUNNING -> "Shizuku 未运行：打开 Shizuku，用无线调试（或已配对的启动方式）启动服务后再回来。"
+        State.PRE_V11 -> "Shizuku 版本太旧（pre-v11）：请升级 Shizuku 后再用静默安装。"
+        State.NOT_GRANTED -> "Shizuku 已运行但未授权：点「申请 Shizuku 授权」，在弹窗里允许本应用。"
+        State.READY -> "Shizuku 已授权，可一键静默安装全部应用。"
+    }
+
+    private fun userServiceArgs(ctx: Context) = Shizuku.UserServiceArgs(
+        ComponentName(ctx.packageName, ShizukuInstallService::class.java.name))
+        .daemon(false)
+        .tag("huxiao-backup-installer")
+        .version(1)
+        .processNameSuffix("shizuku")
+
+    /** 绑定 UserService，超时或失败返回 null。调用方用完须 unbind。 */
+    suspend fun bind(ctx: Context): Pair<IBinder, ServiceConnection>? {
+        val connRef = arrayOfNulls<ServiceConnection>(1)
+        val binder = withTimeoutOrNull(20_000) {
+            suspendCancellableCoroutine<IBinder?> { cont ->
+                val conn = object : ServiceConnection {
+                    override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                        if (cont.isActive) cont.resume(service)
+                    }
+                    override fun onServiceDisconnected(name: ComponentName?) {}
+                }
+                connRef[0] = conn
+                runCatching { Shizuku.bindUserService(userServiceArgs(ctx), conn) }
+                    .onFailure { if (cont.isActive) cont.resume(null) }
+            }
+        }
+        val conn = connRef[0]
+        return if (binder != null && conn != null) binder to conn else null
+    }
+
+    fun unbind(ctx: Context, conn: ServiceConnection) {
+        runCatching { Shizuku.unbindUserService(userServiceArgs(ctx), conn, true) }
+    }
+
+    data class InstallResult(val ok: Boolean, val output: String)
+
+    /** 同步调用服务进程执行 pm install-multiple。须在 IO 线程调用。 */
+    fun install(binder: IBinder, apkPaths: List<String>): InstallResult {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeStringArray(apkPaths.toTypedArray())
+            val sent = binder.transact(TRANSACTION_INSTALL, data, reply, 0)
+            if (!sent) return InstallResult(false, "与 Shizuku 服务通信失败")
+            val code = reply.readInt()
+            val output = reply.readString() ?: ""
+            InstallResult(code == 0 && output.contains("Success"), output.trim())
+        } catch (e: Exception) {
+            InstallResult(false, "安装调用失败：${e.message}")
+        } finally {
+            data.recycle(); reply.recycle()
+        }
+    }
+
+    /**
+     * shell 身份读不到本应用私有 cacheDir，先把 APK 拷到外部专属目录
+     * （Android/data/<pkg>/files，shell 可读），装完清理。
+     */
+    fun stageApks(ctx: Context, files: List<File>): List<File> {
+        val dir = File(ctx.getExternalFilesDir(null), "install-tmp").apply {
+            deleteRecursively(); mkdirs()
+        }
+        return files.map { src ->
+            File(dir, src.name).also { dest -> src.copyTo(dest, overwrite = true) }
+        }
+    }
+
+    fun clearStaged(ctx: Context) {
+        runCatching { File(ctx.getExternalFilesDir(null), "install-tmp").deleteRecursively() }
+    }
+}
+
+/** 在 Shizuku 服务进程（shell/root 身份）中运行。必须有无参构造。 */
+class ShizukuInstallService : Binder() {
+
+    override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+        when (code) {
+            ShizukuInstaller.TRANSACTION_INSTALL -> {
+                val paths = data.createStringArray()?.toList().orEmpty()
+                val (exit, output) = runInstall(paths)
+                reply?.writeInt(exit)
+                reply?.writeString(output)
+                return true
+            }
+            16777115 -> { // destroy（官方约定事务码）
+                reply?.writeInt(0)
+                Thread { Thread.sleep(100); kotlin.system.exitProcess(0) }.start()
+                return true
+            }
+        }
+        return super.onTransact(code, data, reply, flags)
+    }
+
+    private fun runInstall(paths: List<String>): Pair<Int, String> {
+        if (paths.isEmpty()) return 1 to "没有可安装的 APK"
+        val cmd = mutableListOf("pm", "install-multiple", "-r", "-t") + paths
+        return try {
+            val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+            val output = proc.inputStream.bufferedReader().readText()
+            proc.waitFor() to output
+        } catch (e: Exception) {
+            1 to "执行 pm 失败：${e.message}"
+        }
+    }
+}

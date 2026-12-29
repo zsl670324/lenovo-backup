@@ -24,7 +24,7 @@ class RootlessEngine(private val ctx: Context) : BackupEngine {
     override suspend fun backupApk(sel: BackupSelection, outDir: File,
                                    onAppProgress: ((done: Int, total: Int) -> Unit)?) = runCatching {
         val item = ItemManifest("apk", true, "", 0)
-        val apps = ApkBackup.listThirdPartyApps(ctx).filter { it.pkg in sel.apkPkgs }
+        val apps = ApkBackup.listAllApps(ctx).filter { it.pkg in sel.apkPkgs }
         val apkDir = File(outDir, "apk").apply { mkdirs() }
         onAppProgress?.invoke(0, apps.size)
         for ((index, app) in apps.withIndex()) {
@@ -92,7 +92,7 @@ object BackupManager {
 
         val manifest = JSONObject()
             .put("app", "虎啸备份")
-            .put("app_version", "1.1.2")
+            .put("app_version", "1.2.0")
             .put("backup_mode", engine.mode.name)
             .put("created_at", ts)
             .put("device", JSONObject()
