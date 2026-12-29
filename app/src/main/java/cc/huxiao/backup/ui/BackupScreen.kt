@@ -44,8 +44,11 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
         if (uri != null) {
             ctx.contentResolver.takePersistableUriPermission(uri,
                 Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            vm.mediaTreeUri = uri
-            vm.mediaTreeLabel = "已选择"
+            if (uri !in vm.mediaTreeUris) {
+                vm.mediaTreeUris = vm.mediaTreeUris + uri
+                val name = androidx.documentfile.provider.DocumentFile.fromTreeUri(ctx, uri)?.name ?: uri.lastPathSegment ?: "目录"
+                vm.mediaTreeLabels = vm.mediaTreeLabels + name
+            }
         }
     }
 
@@ -59,9 +62,22 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Checkbox(vm.includeMedia, { vm.includeMedia = it })
             Text("照片/视频/文件")
-            TextButton(onClick = { treeLauncher.launch(null) }) { Text("选择目录") }
+            TextButton(onClick = { treeLauncher.launch(null) }) { Text("添加目录") }
         }
-        Text("目录：${vm.mediaTreeLabel}", style = MaterialTheme.typography.bodySmall)
+        if (vm.mediaTreeLabels.isEmpty()) {
+            Text("目录：未选择（可添加多个文件夹）", style = MaterialTheme.typography.bodySmall)
+        } else {
+            vm.mediaTreeLabels.forEachIndexed { i, label ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("目录${i + 1}：$label", style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.weight(1f))
+                    TextButton(onClick = {
+                        vm.mediaTreeUris = vm.mediaTreeUris.filterIndexed { j, _ -> j != i }
+                        vm.mediaTreeLabels = vm.mediaTreeLabels.filterIndexed { j, _ -> j != i }
+                    }) { Text("移除") }
+                }
+            }
+        }
         Row(verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Checkbox(vm.includeContacts, { vm.includeContacts = it })

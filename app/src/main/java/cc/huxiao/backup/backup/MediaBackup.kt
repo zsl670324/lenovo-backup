@@ -20,7 +20,7 @@ object MediaBackup {
             ctx.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 
     /** MediaStore 中的照片与视频 + SAF 选中的目录（如 Download） */
-    fun export(ctx: Context, outDir: File, treeUri: Uri?): ItemManifest {
+    fun export(ctx: Context, outDir: File, treeUris: List<Uri>): ItemManifest {
         val item = ItemManifest("media", true, "", 0)
         var skipped = 0
         return try {
@@ -53,10 +53,10 @@ object MediaBackup {
                 }
             } else skipped++
 
-            treeUri?.let { t ->
+            for (t in treeUris) {
                 val root = DocumentFile.fromTreeUri(ctx, t)
                 if (root != null) {
-                    walkDocs(ctx, root, "", outDir, item) { skipped++ }
+                    walkDocs(ctx, root, "${root.name ?: "folder"}/", outDir, item) { skipped++ }
                 }
             }
             item.detail = "共 ${item.count} 个文件${if (skipped > 0) "，跳过 $skipped 个（无权限或读取失败）" else ""}"

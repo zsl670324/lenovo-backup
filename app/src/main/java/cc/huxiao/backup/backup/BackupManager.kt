@@ -46,7 +46,7 @@ class RootlessEngine(private val ctx: Context) : BackupEngine {
     }.getOrElse { ItemManifest("sms", false, "短信备份失败: ${it.message}", 0) }
 
     override suspend fun backupMedia(outDir: File, sel: BackupSelection) = runCatching {
-        MediaBackup.export(ctx, outDir, sel.mediaTreeUri)
+        MediaBackup.export(ctx, outDir, sel.mediaTreeUris)
     }.getOrElse { ItemManifest("media", false, "媒体备份失败: ${it.message}", 0) }
 }
 

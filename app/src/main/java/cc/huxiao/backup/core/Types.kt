@@ -40,7 +40,7 @@ data class BackupSelection(
     val includeCallLog: Boolean = false,
     val includeSms: Boolean = false,
     val includeMedia: Boolean = false,
-    val mediaTreeUri: android.net.Uri? = null,
+    val mediaTreeUris: List<android.net.Uri> = emptyList(),
 )
 
 enum class EngineMode(val label: String) { ROOTLESS("无 root"), SHIZUKU("Shizuku（未实现）"), ROOT("Root（未实现）") }

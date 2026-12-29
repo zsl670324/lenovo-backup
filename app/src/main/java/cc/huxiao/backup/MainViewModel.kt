@@ -31,8 +31,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var includeCallLog by mutableStateOf(true)
     var includeSms by mutableStateOf(false)
     var includeMedia by mutableStateOf(true)
-    var mediaTreeUri by mutableStateOf<Uri?>(null)
-    var mediaTreeLabel by mutableStateOf("未选择")
+    var mediaTreeUris by mutableStateOf<List<Uri>>(emptyList())
+    var mediaTreeLabels by mutableStateOf<List<String>>(emptyList())
 
     // 应用列表
     var apps by mutableStateOf<List<InstalledApp>>(emptyList())
@@ -76,7 +76,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val sel = BackupSelection(
             includeApk = includeApk, apkPkgs = selectedPkgs,
             includeContacts = includeContacts, includeCallLog = includeCallLog,
-            includeSms = includeSms, includeMedia = includeMedia, mediaTreeUri = mediaTreeUri)
+            includeSms = includeSms, includeMedia = includeMedia, mediaTreeUris = mediaTreeUris)
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val engine = RootlessEngine(getApplication())
