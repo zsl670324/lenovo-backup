@@ -11,6 +11,9 @@ import cc.huxiao.backup.core.EngineMode
 import cc.huxiao.backup.core.HashUtil
 import cc.huxiao.backup.core.ItemManifest
 import cc.huxiao.backup.core.ZipUtil
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -34,23 +37,23 @@ class RootlessEngine(private val ctx: Context) : BackupEngine {
         }
         if (item.ok) item.detail = "已导出 ${apps.size} 个应用（含 split APK）"
         item
-    }.getOrElse { ItemManifest("apk", false, "APK 备份失败: ${it.message}", 0) }
+    }.getOrElse { if (it is CancellationException) throw it; ItemManifest("apk", false, "APK 备份失败: ${it.message}", 0) }
 
     override suspend fun backupContacts(outDir: File) = runCatching {
         ContactsBackup.export(ctx, outDir)
-    }.getOrElse { ItemManifest("contacts", false, "通讯录备份失败: ${it.message}", 0) }
+    }.getOrElse { if (it is CancellationException) throw it; ItemManifest("contacts", false, "通讯录备份失败: ${it.message}", 0) }
 
     override suspend fun backupCallLog(outDir: File) = runCatching {
         CallLogBackup.export(ctx, outDir)
-    }.getOrElse { ItemManifest("calllog", false, "通话记录备份失败: ${it.message}", 0) }
+    }.getOrElse { if (it is CancellationException) throw it; ItemManifest("calllog", false, "通话记录备份失败: ${it.message}", 0) }
 
     override suspend fun backupMedia(outDir: File, sel: BackupSelection) = runCatching {
         MediaBackup.export(ctx, outDir, sel.mediaTreeUris)
-    }.getOrElse { ItemManifest("media", false, "媒体备份失败: ${it.message}", 0) }
+    }.getOrElse { if (it is CancellationException) throw it; ItemManifest("media", false, "媒体备份失败: ${it.message}", 0) }
 }
 
 data class BackupOutcome(val zipName: String, val zipSize: Long, val zipSha256: String,
-                         val items: List<ItemManifest>)
+                         val items: List<ItemManifest>, val completedAtMillis: Long)
 
 object BackupManager {
 
@@ -65,7 +68,9 @@ object BackupManager {
         val totalSteps = categoryCount + 2
         var completedSteps = 0
         var lastPercent = 0
+        val job = currentCoroutineContext()[Job]
         fun report(text: String, stepFraction: Float = 0f) {
+            if (job?.isActive == false) throw CancellationException("备份已取消") // 取消检查点
             val percent = (((completedSteps + stepFraction) * 100f) / totalSteps)
                 .toInt().coerceIn(0, 100)
             lastPercent = maxOf(lastPercent, percent) // 只增不减
@@ -92,7 +97,7 @@ object BackupManager {
 
         val manifest = JSONObject()
             .put("app", "虎啸备份")
-            .put("app_version", "1.2.4")
+            .put("app_version", "1.3.0")
             .put("backup_mode", engine.mode.name)
             .put("created_at", ts)
             .put("device", JSONObject()
@@ -119,11 +124,12 @@ object BackupManager {
         ctx.contentResolver.openOutputStream(uri)?.use { out ->
             zip.inputStream().use { inp -> inp.copyTo(out) }
         }
+        val completedAt = System.currentTimeMillis() // 写入完成时刻，状态卡/恢复页共用
         val size = zip.length()
         val sha = HashUtil.sha256(zip)
         completedSteps++
         report("备份完成")
-        return BackupOutcome(name, size, sha, items)
+        return BackupOutcome(name, size, sha, items, completedAt)
         } finally {
             // 成功/失败/中断都清理 stage 与打包 zip，缓存不残留
             stage.deleteRecursively()

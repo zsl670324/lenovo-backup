@@ -38,8 +38,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun AppRoot(vm: MainViewModel = viewModel()) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    val tabs = listOf("首页" to Icons.Filled.Home, "备份" to Icons.Filled.CloudUpload,
-        "恢复" to Icons.Filled.History, "说明" to Icons.Filled.Info)
+    val tabs = listOf("备份" to Icons.Filled.CloudUpload,
+        "恢复" to Icons.Filled.History, "设置" to Icons.Filled.Settings)
     BackHandler(enabled = tab != 0) { tab = 0 }
     Box(Modifier.fillMaxSize().background(Bg).background(Brush.linearGradient(
         0f to Color(0x55A879FF), 0.3f to Color.Transparent,
@@ -62,10 +62,9 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
         }) { padding ->
             val modifier = Modifier.fillMaxSize().padding(padding)
             when (tab) {
-                0 -> HomeScreen(vm, modifier, { tab = 1 }, { tab = 2 }, { tab = 3 })
-                1 -> BackupScreen(vm, modifier) { tab = 0 }
-                2 -> RestoreScreen(vm, modifier) { tab = 0 }
-                else -> InfoScreen(vm, modifier)
+                0 -> BackupScreen(vm, modifier)
+                1 -> RestoreScreen(vm, modifier)
+                else -> SettingsScreen(vm, modifier)
             }
         }
     }

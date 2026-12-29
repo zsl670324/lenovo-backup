@@ -19,7 +19,7 @@ import cc.huxiao.backup.restore.RestoreManager
 import cc.huxiao.backup.shizuku.ShizukuInstaller
 
 @Composable
-fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
+fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
     val ctx = LocalContext.current
     // 状态全在 ViewModel，切 tab 不丢、打开备份包的协程不随页面取消
     val pkg = vm.restorePkg
@@ -34,13 +34,35 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
 
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        PageTitle("恢复备份", onBack)
-        Column(Modifier.fillMaxWidth().glass(28).padding(20.dp), Arrangement.spacedBy(12.dp),
-            Alignment.CenterHorizontally) {
-            Icon(Icons.Filled.FolderOpen, null, Modifier.size(96.dp), tint = Primary)
-            GradientButton("选择备份包（.zip）", Icons.Filled.Folder,
-                { zipLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
-                enabled = !opening && !vm.restoreBusy)
+        PageHeader("恢复")
+        if (recent.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("备份记录", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                if (recent.size > 3) TextButton(onClick = { vm.restoreShowAll = !vm.restoreShowAll }) {
+                    Text(if (vm.restoreShowAll) "收起" else "查看全部")
+                }
+            }
+            (if (vm.restoreShowAll) recent else recent.take(3)).forEach { b ->
+                Row(Modifier.fillMaxWidth().glass()
+                    .clickable(enabled = !opening && !vm.restoreBusy, onClickLabel = "恢复此备份") { vm.openRestorePackage(b.uri) }
+                    .padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.History, null, tint = Primary)
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        Text(b.time)
+                        Text(b.name, color = TextSub, style = MaterialTheme.typography.bodySmall)
+                        Text(b.size, color = TextSub, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Button(onClick = { vm.openRestorePackage(b.uri) },
+                        enabled = !opening && !vm.restoreBusy) { Text("恢复") }
+                }
+            }
+        }
+        OutlinedButton(onClick = {
+            zipLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+        }, enabled = !opening && !vm.restoreBusy, modifier = Modifier.fillMaxWidth()) {
+            Icon(Icons.Filled.FolderOpen, null)
+            Spacer(Modifier.width(8.dp))
+            Text("从文件选择 .zip")
         }
         if (opening) {
             Text("正在打开备份包…", color = TextSub, style = MaterialTheme.typography.bodyMedium)
@@ -154,37 +176,6 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
             }
         }
 
-        if (recent.isNotEmpty()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("最近备份", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                if (recent.size > 3) TextButton(onClick = { vm.restoreShowAll = !vm.restoreShowAll }) {
-                    Text(if (vm.restoreShowAll) "收起" else "查看全部")
-                }
-            }
-            (if (vm.restoreShowAll) recent else recent.take(3)).forEach { b ->
-                Row(Modifier.fillMaxWidth().glass()
-                    .clickable(enabled = !opening && !vm.restoreBusy, onClickLabel = "恢复此备份") { vm.openRestorePackage(b.uri) }
-                    .padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.History, null, tint = Primary)
-                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                        Text(b.time)
-                        Text(b.name, color = TextSub, style = MaterialTheme.typography.bodySmall)
-                        Text(b.size, color = TextSub, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Text("恢复", color = Primary)
-                }
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("临时缓存：${vm.cacheSizeText.ifEmpty { "计算中…" }}",
-                Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = TextSub)
-            OutlinedButton(onClick = { vm.clearCacheManual() },
-                enabled = !vm.cacheBusy && !vm.installBusy && !vm.restoreBusy && !opening) {
-                Text(if (vm.cacheBusy) "清理中…" else "清理缓存")
-            }
-        }
-        Text("清理只删恢复解压等临时文件，不删下载目录里的备份包；清理后需重新打开备份包。",
-            style = MaterialTheme.typography.bodySmall, color = TextSub)
         Spacer(Modifier.height(16.dp))
     }
 }

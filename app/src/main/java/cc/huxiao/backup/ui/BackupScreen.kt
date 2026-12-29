@@ -4,33 +4,38 @@ import android.Manifest
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.*
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.ui.semantics.Role
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
-import androidx.compose.foundation.Image
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
+import cc.huxiao.backup.MainViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import cc.huxiao.backup.MainViewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
-fun BackupScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
+fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
     val ctx = LocalContext.current
     LaunchedEffect(Unit) { vm.loadApps() }
 
-    // 权限申请
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()) { }
     var requestedPerms by remember { mutableStateOf(false) }
@@ -45,7 +50,6 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
         }
     }
 
-    // 选择媒体目录
     val treeLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
@@ -53,19 +57,45 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
                 Intent.FLAG_GRANT_READ_URI_PERMISSION)
             if (uri !in vm.mediaTreeUris) {
                 vm.mediaTreeUris = vm.mediaTreeUris + uri
-                val name = androidx.documentfile.provider.DocumentFile.fromTreeUri(ctx, uri)?.name ?: uri.lastPathSegment ?: "目录"
+                val name = androidx.documentfile.provider.DocumentFile.fromTreeUri(ctx, uri)?.name
+                    ?: uri.lastPathSegment ?: "目录"
                 vm.mediaTreeLabels = vm.mediaTreeLabels + name
             }
         }
     }
 
-    Column(modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        PageTitle("备份内容", onBack)
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    var showMediaWarn by remember { mutableStateOf(false) }
+    if (showMediaWarn) {
+        AlertDialog(onDismissRequest = { showMediaWarn = false },
+            title = { Text("未选择目录") },
+            text = { Text("已勾选「照片 / 文件」但未添加目录，文件部分可能备份到 0 个。") },
+            confirmButton = {
+                TextButton(onClick = { showMediaWarn = false; vm.startBackup() }) { Text("仍要备份") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showMediaWarn = false; treeLauncher.launch(null) }) { Text("添加目录") }
+            })
+    }
+
+    val visibleApps = vm.apps.filter { vm.showSystemApps || !it.isSystem }
+    val filtered = visibleApps.filter {
+        vm.appSearch.isBlank() || it.label.contains(vm.appSearch, true) ||
+            it.pkg.contains(vm.appSearch, true)
+    }.sortedWith(compareByDescending { it.pkg in vm.selectedPkgs })
+
+    Column(modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        PageHeader("备份")
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item { StatusCard(vm) }
             item {
                 Column(Modifier.fillMaxWidth().glass().padding(8.dp)) {
                     Text("数据备份", Modifier.padding(8.dp), style = MaterialTheme.typography.titleMedium)
-                    CheckRow("照片 / 视频 / 文件", Icons.Filled.Folder, vm.includeMedia) { vm.includeMedia = it }
+                    CheckRow("照片 / 文件", Icons.Filled.Folder, vm.includeMedia) { vm.includeMedia = it }
+                    if (vm.includeMedia && vm.mediaTreeLabels.isEmpty()) {
+                        Text("未选择目录", Modifier.padding(start = 16.dp),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                     TextButton(onClick = { treeLauncher.launch(null) }) { Text("添加目录") }
                     vm.mediaTreeLabels.forEachIndexed { i, label ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -82,63 +112,130 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
                 }
             }
             item {
-                val visibleCount = vm.apps.count { vm.showSystemApps || !it.isSystem }
-                Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                    Text("应用备份（${vm.selectedPkgs.size}/$visibleCount 已选）",
-                        style = MaterialTheme.typography.titleMedium)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("显示系统应用", Modifier.weight(1f))
-                        Switch(checked = vm.showSystemApps,
-                            onCheckedChange = { vm.showSystemApps = it })
-                    }
-                    Row {
-                        TextButton(onClick = {
-                            vm.selectedPkgs = vm.apps
-                                .filter { vm.showSystemApps || !it.isSystem }
-                                .map { it.pkg }.toSet()
-                        }) { Text("全选") }
-                        TextButton(onClick = { vm.selectedPkgs = emptySet() }) { Text("清空") }
+                Column(Modifier.fillMaxWidth().glass().padding(8.dp)) {
+                    Row(Modifier.fillMaxWidth().clickable { vm.appsExpanded = !vm.appsExpanded }
+                        .padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("应用备份", Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleMedium)
+                        Text("已选 ${vm.selectedPkgs.size}/${visibleApps.size}", color = TextSub)
+                        Icon(if (vm.appsExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null)
                     }
                     if (vm.appsLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
-            }
-            items(vm.apps.filter { vm.showSystemApps || !it.isSystem }, key = { it.pkg }) { app ->
-                Row(Modifier.fillMaxWidth().glass(20)
-                    .toggleable(app.pkg in vm.selectedPkgs, role = Role.Checkbox) { vm.togglePkg(app.pkg) }
-                    .padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(app.pkg in vm.selectedPkgs, null)
-                    AppIcon(app.pkg)
-                    Column(Modifier.weight(1f)) {
+                    if (vm.appsExpanded) {
+                        OutlinedTextField(vm.appSearch, { vm.appSearch = it },
+                            Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                            placeholder = { Text("搜索应用") }, singleLine = true)
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(app.label, style = MaterialTheme.typography.bodyMedium)
-                            if (app.isSystem) Text("  系统", color = Primary,
-                                style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = {
+                                vm.selectedPkgs = visibleApps.map { it.pkg }.toSet()
+                            }) { Text("全选") }
+                            TextButton(onClick = { vm.selectedPkgs = emptySet() }) { Text("清空") }
+                            Spacer(Modifier.weight(1f))
+                            Text("系统应用", style = MaterialTheme.typography.bodySmall)
+                            Switch(checked = vm.showSystemApps,
+                                onCheckedChange = { vm.showSystemApps = it })
                         }
-                        Text(app.pkg, color = TextSub, style = MaterialTheme.typography.bodySmall)
-                        Text("v${app.versionName} (${app.versionCode}) · ${app.sourceDirs.size} 个 APK",
-                            color = TextSub, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
-            item { BackupStatus(vm) }
+            if (vm.appsExpanded) {
+                items(filtered, key = { it.pkg }) { app ->
+                    Row(Modifier.fillMaxWidth().glass(20)
+                        .toggleable(app.pkg in vm.selectedPkgs, role = Role.Checkbox) { vm.togglePkg(app.pkg) }
+                        .padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(app.pkg in vm.selectedPkgs, null)
+                        AppIcon(app.pkg)
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(app.label, style = MaterialTheme.typography.bodyMedium)
+                                if (app.isSystem) Text("  系统", color = Primary,
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            Text(app.pkg, color = TextSub, style = MaterialTheme.typography.bodySmall)
+                            Text("v${app.versionName} (${app.versionCode}) · ${app.sourceDirs.size} 个 APK",
+                                color = TextSub, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
         }
-        GradientButton(if (vm.busy) "备份中…" else "开始备份", Icons.Filled.PlayArrow,
-            { vm.startBackup() }, Modifier.padding(bottom = 4.dp), enabled = !vm.busy)
-        // 列表滚动时也能看到进度和提示（底部固定区域，不随 LazyColumn 滚动）
+        // 底部固定：已选摘要 + 唯一开始按钮；备份中变进度条+取消
+        val summary = buildList {
+            if (vm.includeMedia) add("照片/文件")
+            if (vm.includeContacts) add("通讯录")
+            if (vm.includeCallLog) add("通话记录")
+            add("应用 ${vm.selectedPkgs.size} 个")
+        }.joinToString(" · ")
         if (vm.busy) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("${vm.progressPercent}%", style = MaterialTheme.typography.headlineMedium,
                     color = Primary)
                 Spacer(Modifier.width(12.dp))
-                Text(vm.progressText, color = TextSub, style = MaterialTheme.typography.bodyMedium)
+                Text(vm.progressText, Modifier.weight(1f), color = TextSub)
+                OutlinedButton(onClick = { vm.cancelBackup() }) { Text("取消") }
             }
             LinearProgressIndicator(progress = vm.progressPercent / 100f,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
         } else {
-            val hint = vm.backupDetail.substringBefore("\n")
-            if (hint.isNotEmpty()) Text(hint, color = TextSub, style = MaterialTheme.typography.bodySmall)
+            Text(summary, color = TextSub, style = MaterialTheme.typography.bodySmall)
+            GradientButton("开始备份", Icons.Filled.PlayArrow, {
+                if (vm.includeMedia && vm.mediaTreeUris.isEmpty()) showMediaWarn = true
+                else vm.startBackup()
+            }, Modifier.padding(bottom = 8.dp))
         }
     }
+}
+
+@Composable
+private fun StatusCard(vm: MainViewModel) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+    val has = vm.lastBackupMillis > 0 || vm.lastBackupText != "尚未备份"
+    val timeText = if (vm.lastBackupMillis > 0)
+        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(vm.lastBackupMillis))
+    else vm.lastBackupText.substringBefore(" ·")
+    Column(Modifier.fillMaxWidth().glass()
+        .clickable { vm.statusExpanded = !vm.statusExpanded }.padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (vm.busy) Icons.Filled.CloudUpload
+                else if (has) Icons.Filled.CheckCircle else Icons.Filled.Info, null,
+                Modifier.size(40.dp), tint = if (has && !vm.busy) Success else Primary)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text(if (vm.busy) "正在备份…" else if (has) "上次备份" else "尚未备份",
+                    style = MaterialTheme.typography.titleMedium)
+                if (has) Text(listOf(timeText, vm.lastBackupSize, vm.lastBackupResult)
+                    .filter { it.isNotEmpty() }.joinToString(" · "), color = TextSub)
+                else if (vm.backupDetail.isNotEmpty())
+                    Text(vm.backupDetail, color = TextSub, style = MaterialTheme.typography.bodySmall)
+            }
+            Icon(if (vm.statusExpanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null)
+        }
+        if (vm.statusExpanded) {
+            Spacer(Modifier.height(8.dp))
+            if (vm.lastBackupName.isNotEmpty())
+                Text(vm.lastBackupName, style = MaterialTheme.typography.bodySmall)
+            if (vm.lastBackupSha.isNotEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("SHA-256: ${vm.lastBackupSha}", Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall, color = TextSub)
+                    TextButton(onClick = {
+                        clipboard.setText(AnnotatedString(vm.lastBackupSha)); copied = true
+                    }) { Text(if (copied) "已复制" else "复制") }
+                }
+            }
+            if (vm.backupDetail.isNotEmpty())
+                Text(vm.backupDetail, style = MaterialTheme.typography.bodySmall)
+            vm.backupItems.forEach {
+                Text("${if (it.ok) "✅" else "❌"} ${labelOf(it.type)}：${it.detail}",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+internal fun labelOf(type: String): String = when (type) {
+    "apk" -> "应用"; "contacts" -> "通讯录"; "calllog" -> "通话记录"
+    "media" -> "照片/文件"; else -> type
 }
 
 @Composable

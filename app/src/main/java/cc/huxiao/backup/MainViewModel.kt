@@ -21,7 +21,9 @@ import cc.huxiao.backup.shizuku.ShizukuInstaller
 import android.content.Intent
 import android.content.pm.PackageManager
 import rikka.shizuku.Shizuku
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -58,6 +60,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var backupDone by mutableStateOf(false)
     var backupItems by mutableStateOf<List<ItemManifest>>(emptyList())
     var backupDetail by mutableStateOf("")
+    // 状态卡结构化字段（与恢复页最近备份共用同一完成时间，消除两处时间不一致）
+    var lastBackupMillis by mutableStateOf(prefs.getLong("last_backup_millis", 0L))
+    var lastBackupName by mutableStateOf(prefs.getString("last_backup_name", "") ?: "")
+    var lastBackupSize by mutableStateOf(prefs.getString("last_backup_size", "") ?: "")
+    var lastBackupSha by mutableStateOf(prefs.getString("last_backup_sha", "") ?: "")
+    var lastBackupResult by mutableStateOf(prefs.getString("last_backup_result", "") ?: "")
+    var statusExpanded by mutableStateOf(false)
+    var appsExpanded by mutableStateOf(false)
+    var appSearch by mutableStateOf("")
+    private var backupJob: Job? = null
 
     // 恢复
     var restoreResults by mutableStateOf<List<RestoreResult>>(emptyList())
@@ -276,7 +288,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadRecentBackups() {
         viewModelScope.launch(Dispatchers.IO) {
-            recentBackups = queryRecentBackups(getApplication())
+            recentBackups = queryRecentBackups(getApplication(), lastBackupName, lastBackupMillis)
         }
     }
 
@@ -325,7 +337,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startBackup() {
         if (busy) return
-        if (includeApk && selectedPkgs.isEmpty()) { backupDetail = "请至少勾选一个要备份的应用"; return }
+        if (includeApk && selectedPkgs.isEmpty()) {
+            appsExpanded = true
+            backupDetail = "请至少勾选一个要备份的应用"; return
+        }
         busy = true
         progressPercent = 0
         backupDone = false
@@ -335,7 +350,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             includeApk = includeApk, apkPkgs = selectedPkgs,
             includeContacts = includeContacts, includeCallLog = includeCallLog,
             includeMedia = includeMedia, mediaTreeUris = mediaTreeUris)
-        viewModelScope.launch(Dispatchers.IO) {
+        backupJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val engine = RootlessEngine(getApplication())
                 val outcome = BackupManager.runBackup(getApplication(), engine, sel) { text, percent ->
@@ -345,20 +360,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 val sizeText = android.text.format.Formatter.formatShortFileSize(getApplication(), outcome.zipSize)
-                lastBackupText = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date()) +
+                // 统一用写入下载目录的完成时刻，状态卡与恢复页最近备份共用
+                lastBackupMillis = outcome.completedAtMillis
+                lastBackupName = outcome.zipName
+                lastBackupSize = sizeText
+                lastBackupSha = outcome.zipSha256
+                lastBackupResult = "已完成"
+                lastBackupText = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+                    .format(Date(outcome.completedAtMillis)) +
                     " · " + sizeText + "（" + outcome.zipName + "）"
-                prefs.edit().putString("last_backup", lastBackupText).apply()
+                prefs.edit().putString("last_backup", lastBackupText)
+                    .putLong("last_backup_millis", lastBackupMillis)
+                    .putString("last_backup_name", lastBackupName)
+                    .putString("last_backup_size", lastBackupSize)
+                    .putString("last_backup_sha", lastBackupSha)
+                    .putString("last_backup_result", lastBackupResult).apply()
                 backupItems = outcome.items
                 backupDetail = "备份完成：${outcome.zipName}（$sizeText）\nSHA-256: ${outcome.zipSha256}"
                 backupDone = true
+                loadRecentBackups()
+            } catch (e: CancellationException) {
+                lastBackupResult = "已取消"
+                backupDetail = "备份已取消"
+                backupDone = false
             } catch (e: Exception) {
+                lastBackupResult = "失败"
                 backupDetail = "备份失败：${e.message}"
             } finally {
                 busy = false
                 progressText = ""
                 progressPercent = 0
+                backupJob = null
             }
         }
+    }
+
+    /** 取消备份：取消协程，BackupManager finally 清理暂存缓存 */
+    fun cancelBackup() {
+        if (!busy) return
+        progressText = "正在取消…"
+        backupJob?.cancel()
     }
 
     /** 恢复通讯录/通话记录/媒体：全部在 IO 线程执行，避免主线程 ANR。busy 时直接返回防重复点击。 */
@@ -410,7 +451,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 data class RecentBackup(val uri: Uri, val name: String, val time: String, val size: String)
 
 /** 只读查询本应用写入的备份包；重装后系统可能不再返回旧文件，此时手动选择 */
-private fun queryRecentBackups(ctx: Context): List<RecentBackup> = runCatching {
+private fun queryRecentBackups(ctx: Context, lastName: String = "", lastMillis: Long = 0L): List<RecentBackup> = runCatching {
     val base = MediaStore.Downloads.EXTERNAL_CONTENT_URI
     val out = mutableListOf<RecentBackup>()
     ctx.contentResolver.query(base,
@@ -419,9 +460,13 @@ private fun queryRecentBackups(ctx: Context): List<RecentBackup> = runCatching {
         "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?", arrayOf("huxiao-backup-%.zip"),
         "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { c ->
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
-        while (c.moveToNext()) out += RecentBackup(ContentUris.withAppendedId(base, c.getLong(0)),
-            c.getString(1), fmt.format(Date(c.getLong(2) * 1000)),
-            android.text.format.Formatter.formatShortFileSize(ctx, c.getLong(3)))
+        while (c.moveToNext()) {
+            val name = c.getString(1)
+            // 与状态卡同一备份包时用同一完成时间，避免一处 21:51 一处 21:50
+            val millis = if (name == lastName && lastMillis > 0) lastMillis else c.getLong(2) * 1000
+            out += RecentBackup(ContentUris.withAppendedId(base, c.getLong(0)),
+            name, fmt.format(Date(millis)),
+            android.text.format.Formatter.formatShortFileSize(ctx, c.getLong(3))) }
     }
     out
 }.getOrDefault(emptyList())
