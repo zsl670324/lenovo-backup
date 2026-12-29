@@ -85,8 +85,8 @@ fun UpdateSection(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.2.3"
-        } catch (e: Exception) { "1.2.3" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.2.4"
+        } catch (e: Exception) { "1.2.4" }
     }
     OutlinedButton(
         onClick = { vm.checkUpdate(current) },

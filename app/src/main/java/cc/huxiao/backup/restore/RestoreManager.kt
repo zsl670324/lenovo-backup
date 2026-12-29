@@ -10,6 +10,7 @@ import android.provider.CallLog
 import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
+import android.webkit.MimeTypeMap
 import cc.huxiao.backup.core.HashUtil
 import cc.huxiao.backup.core.ItemManifest
 import cc.huxiao.backup.core.ZipUtil
@@ -271,28 +272,53 @@ object RestoreManager {
             val entries = mediaItem.entries
             for (i in 0 until entries.length()) {
                 val e = entries.getJSONObject(i)
-                val src = File(pkg.dir, e.getString("path"))
+                val entryPath = e.getString("path")
+                val src = File(pkg.dir, entryPath)
                 if (!src.exists() || !src.isFile) { failed++; continue }
-                val originRel = e.optString("origin").substringAfter(':')
-                val relPath = "Download/HuxiaoBackup-restore/" + originRel.trimStart('/')
-                val dupKey = "${src.name}|${src.length()}"
-                if (dupKey in existing || "${relPath.trimEnd('/')}/${src.name}|${src.length()}" in existing) {
+                // origin 如 MediaStore:DCIM/Camera/IMG_1.jpg 或 Download:Download/xxx/file
+                // 取目录部分为原相对路径，文件名为原名，恢复回原位置
+                val originRel = e.optString("origin").substringAfter(':').trimStart('/')
+                val originDir = originRel.substringBeforeLast('/', "")
+                val originName = originRel.substringAfterLast('/').ifEmpty { src.name }
+                val relPath = when {
+                    originDir.isNotEmpty() -> originDir.trimEnd('/') + "/"
+                    entryPath.startsWith("photos/") -> "Pictures/"
+                    entryPath.startsWith("videos/") -> "Movies/"
+                    else -> "Download/"
+                }
+                val dupKey = "$originName|${src.length()}"
+                val pathKey = "${relPath.trimEnd('/')}/$originName|${src.length()}"
+                if (pathKey in existing) {
                     skipped++; continue
                 }
+                val ext = originName.substringAfterLast('.', "").lowercase()
+                val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)
+                val collection = when {
+                    entryPath.startsWith("photos/") || mime?.startsWith("image/") == true ->
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    entryPath.startsWith("videos/") || mime?.startsWith("video/") == true ->
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    else -> MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                }
                 val values = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, src.name)
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, originName)
                     put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                    if (mime != null) put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                    val taken = e.optLong("dateTaken", 0)
+                    if (taken > 0) put(MediaStore.MediaColumns.DATE_TAKEN, taken)
+                    val modified = e.optLong("dateModified", 0)
+                    if (modified > 0) put(MediaStore.MediaColumns.DATE_MODIFIED, modified)
                 }
                 try {
-                    val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    val uri = ctx.contentResolver.insert(collection, values)
                     if (uri != null) {
                         ctx.contentResolver.openOutputStream(uri)?.use { out -> src.inputStream().use { inp -> inp.copyTo(out) } }
-                        added++; existing += dupKey
+                        added++; existing += dupKey; existing += pathKey
                     } else failed++
                 } catch (ex: Exception) { failed++ }
             }
             RestoreResult("media", added > 0 || failed == 0,
-                "写回 $added 个文件到 Download/HuxiaoBackup-restore/，跳过重复 $skipped 个，失败 $failed 个")
+                "写回原位置 $added 个，跳过重复 $skipped 个，失败 $failed 个")
         } catch (e: Exception) {
             RestoreResult("media", false, "媒体恢复失败: ${e.message}")
         }

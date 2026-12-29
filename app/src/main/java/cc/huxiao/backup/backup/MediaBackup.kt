@@ -31,7 +31,8 @@ object MediaBackup {
                     val (uri, sub) = pair
                     ctx.contentResolver.query(uri,
                         arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
-                            MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.SIZE),
+                            MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.SIZE,
+                            MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_MODIFIED),
                         null, null, null)?.use { c ->
                         while (c.moveToNext()) {
                             val id = c.getLong(0)
@@ -44,9 +45,13 @@ object MediaBackup {
                                 val sha = ctx.contentResolver.openInputStream(contentUri)?.use {
                                     HashUtil.copyAndHash(it, dest)
                                 } ?: continue
-                                item.add(JSONObject().put("path", "$sub/$rel/$name")
+                                val entry = JSONObject().put("path", "$sub/$rel/$name")
                                     .put("origin", "MediaStore:$rel/$name")
-                                    .put("size", dest.length()).put("sha256", sha))
+                                    .put("size", dest.length()).put("sha256", sha)
+                                val taken = c.getLong(4); val modified = c.getLong(5)
+                                if (taken > 0) entry.put("dateTaken", taken)
+                                if (modified > 0) entry.put("dateModified", modified)
+                                item.add(entry)
                             } catch (e: Exception) { skipped++ }
                         }
                     }
@@ -78,9 +83,12 @@ object MediaBackup {
                     val sha = ctx.contentResolver.openInputStream(f.uri)?.use {
                         HashUtil.copyAndHash(it, dest)
                     } ?: continue
-                    item.add(JSONObject().put("path", "download/$rel${f.name}")
+                    val entry = JSONObject().put("path", "download/$rel${f.name}")
                         .put("origin", "Download:$rel${f.name}")
-                        .put("size", dest.length()).put("sha256", sha))
+                        .put("size", dest.length()).put("sha256", sha)
+                    val lm = f.lastModified()
+                    if (lm > 0) entry.put("dateModified", lm / 1000)
+                    item.add(entry)
                 } catch (e: Exception) { onErr() }
             }
         }
