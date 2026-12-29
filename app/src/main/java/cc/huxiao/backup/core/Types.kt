@@ -21,7 +21,15 @@ class ItemManifest(val type: String, var ok: Boolean, var detail: String, var co
     companion object {
         fun fromJson(o: JSONObject) = ItemManifest(
             o.getString("type"), o.getBoolean("ok"), o.getString("detail"), o.getInt("count")
-        ).also { it.entries.put(o.optJSONArray("entries") ?: JSONArray()) }
+        ).also { m ->
+            val arr = o.optJSONArray("entries") ?: JSONArray()
+            for (i in 0 until arr.length()) {
+                val v = arr.opt(i)
+                if (v is JSONArray) { for (j in 0 until v.length()) m.entries.put(v.opt(j)) }
+                else m.entries.put(v)
+            }
+            m.count = m.entries.length()
+        }
     }
 }
 

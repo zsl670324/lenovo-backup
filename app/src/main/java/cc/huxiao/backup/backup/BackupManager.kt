@@ -27,7 +27,7 @@ class RootlessEngine(private val ctx: Context) : BackupEngine {
         val apkDir = File(outDir, "apk").apply { mkdirs() }
         for (app in apps) {
             val r = ApkBackup.export(ctx, app, apkDir)
-            if (r.ok) item.entries.put(r.entries) else item.fail("应用 ${app.label} 导出失败")
+            if (r.ok) { for (i in 0 until r.entries.length()) item.add(r.entries.getJSONObject(i)) } else item.fail("应用 ${app.label} 导出失败")
         }
         if (item.ok) item.detail = "已导出 ${apps.size} 个应用（含 split APK）"
         item
