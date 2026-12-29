@@ -30,7 +30,7 @@ object ApkBackup {
                 versionName = info.versionName ?: "?",
                 versionCode = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong(),
                 icon = ai.loadIcon(pm),
-                sourceDirs = ai.splitSourceDirs?.toList() ?: listOf(ai.sourceDir ?: continue),
+                sourceDirs = listOfNotNull(ai.sourceDir) + (ai.splitSourceDirs?.toList() ?: emptyList()),
             )
         }
         return out.sortedBy { it.label }

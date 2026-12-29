@@ -49,7 +49,10 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             // APK 恢复
             val apkItem = p.items.firstOrNull { it.type == "apk" }
             if (apkItem != null && apkItem.ok) {
-                val n = apkItem.entries.length()
+                val mains = (0 until apkItem.entries.length())
+                    .map { apkItem.entries.getJSONObject(it) }
+                    .filter { !it.optBoolean("isSplit") }
+                val n = mains.size
                 Text("应用：$n 个 APK")
                 if (!RestoreManager.canInstallApps(ctx)) {
                     Button(onClick = { ctx.startActivity(RestoreManager.unknownSourceSettings(ctx)) }) {
@@ -60,10 +63,15 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
                         if (idx < n) {
-                            val e = apkItem.entries.getJSONObject(idx)
-                            if (!e.optBoolean("isSplit")) {
-                                apkToInstall = java.io.File(p.dir, e.getString("path"))
-                                RestoreManager.installApk(ctx, apkToInstall!!)
+                            val e = mains[idx]
+                            try {
+                                val f = java.io.File(p.dir, e.getString("path"))
+                                if (!f.exists()) throw IllegalStateException("APK 文件不存在：${f.name}")
+                                apkToInstall = f
+                                RestoreManager.installApk(ctx, f)
+                                error = ""
+                            } catch (ex: Exception) {
+                                error = "安装 ${e.optString("label")} 失败：${ex.message}"
                             }
                             idx++
                         }
