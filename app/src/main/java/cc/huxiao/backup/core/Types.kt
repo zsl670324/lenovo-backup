@@ -49,6 +49,8 @@ data class BackupSelection(
     val encryptPassword: CharArray? = null,
     /** WebDAV 自动上传（null=不上传） */
     val webDav: WebDavConfig? = null,
+    /** SMB 自动上传（null=不上传；与 WebDAV 可同开，依次上传） */
+    val smb: SmbConfigData? = null,
     /** SAF 备份位置目录 Uri（null=Download/HuxiaoBackup） */
     val destTreeUri: android.net.Uri? = null,
 )

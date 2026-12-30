@@ -68,6 +68,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
             }
         }
         WebDavSection(vm)
+        SmbSection(vm)
 
         GroupTitle("安装与权限")
         SettingCard {
@@ -150,8 +151,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.4.2"
-        } catch (e: Exception) { "1.4.2" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.4.3"
+        } catch (e: Exception) { "1.4.3" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
@@ -213,6 +214,60 @@ private fun WebDavSection(vm: MainViewModel) {
     }
 }
 
+@Composable
+private fun SmbSection(vm: MainViewModel) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    SettingCard {
+        Row(Modifier.fillMaxWidth().clickable { open = !open },
+            verticalAlignment = Alignment.CenterVertically) {
+            IconTile(Icons.Filled.Computer, Cyan)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text("SMB 备份", style = MaterialTheme.typography.titleMedium)
+                Text(if (vm.smbHost.isBlank()) "未配置"
+                    else if (vm.smbAutoUpload) "已配置 · 自动上传开" else "已配置",
+                    color = TextSub, style = MaterialTheme.typography.bodySmall)
+            }
+            Icon(if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null,
+                tint = TextSub)
+        }
+        AnimatedVisibility(open) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(vm.smbHost, { vm.smbHost = it }, Modifier.fillMaxWidth(),
+                    placeholder = { Text("服务器 IP/主机名，如 192.168.1.100") },
+                    singleLine = true)
+                OutlinedTextField(vm.smbShare, { vm.smbShare = it }, Modifier.fillMaxWidth(),
+                    placeholder = { Text("共享名，如 手机备份") }, singleLine = true)
+                OutlinedTextField(vm.smbSubDir, { vm.smbSubDir = it }, Modifier.fillMaxWidth(),
+                    placeholder = { Text("子目录（可选），如 backup/2026") }, singleLine = true)
+                OutlinedTextField(vm.smbUser, { vm.smbUser = it }, Modifier.fillMaxWidth(),
+                    placeholder = { Text("Windows 账号") }, singleLine = true)
+                OutlinedTextField(vm.smbPassword, { vm.smbPassword = it },
+                    Modifier.fillMaxWidth(),
+                    placeholder = { Text("Windows 密码") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation())
+                OutlinedTextField(vm.smbDomain, { vm.smbDomain = it }, Modifier.fillMaxWidth(),
+                    placeholder = { Text("域（可选，默认空）") }, singleLine = true)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("备份完成自动上传（可与 WebDAV 同开）", Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = vm.smbAutoUpload,
+                        onCheckedChange = { vm.smbAutoUpload = it; vm.saveSmb() })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { vm.saveSmb() }, enabled = !vm.smbBusy) {
+                        Text("保存")
+                    }
+                    OutlinedButton(onClick = { vm.testSmb() }, enabled = !vm.smbBusy) {
+                        Text(if (vm.smbBusy) "处理中…" else "测试连接")
+                    }
+                }
+                if (vm.smbStatus.isNotEmpty())
+                    Text(vm.smbStatus, style = MaterialTheme.typography.bodySmall, color = TextSub)
+            }
+        }
+    }
+}
+
 /** 全部说明集中一页：功能范围、权限用途、注意事项。 */
 @Composable
 private fun HelpScreen(modifier: Modifier, onBack: () -> Unit) {
@@ -229,7 +284,7 @@ private fun HelpScreen(modifier: Modifier, onBack: () -> Unit) {
             "• 照片、文件备份与恢复到原位置、原文件名\n" +
             "• 系统设置白名单（铃声/亮度/旋转/息屏/字体缩放等；动画缩放无写权限会跳过）\n" +
             "• 桌面清单导出（应用+可读快捷方式，供手动对照；布局/小部件无法自动恢复）\n" +
-            "• 增量备份、AES-256 加密备份包、WebDAV 备份/恢复、自选目录/USB 备份位置\n\n" +
+            "• 增量备份、AES-256 加密备份包、WebDAV/SMB 备份/恢复、自选目录/USB 备份位置\n\n" +
             "做不到（无 Root 限制）：看不到应用私有数据，聊天记录、应用登录状态、" +
             "WiFi 密码、应用内部设置与游戏进度无法备份，恢复后需重新登录。\n\n" +
             "身份验证器：备份的 APK 不含验证码账号数据。换机或清机前，请先在验证器里" +
@@ -246,7 +301,9 @@ private fun HelpScreen(modifier: Modifier, onBack: () -> Unit) {
             "增量备份的基础包也在备份位置查找，请勿删除。\n" +
             "• 加密密码自设，忘记无法恢复；加密时自动全量备份。\n" +
             "• WebDAV 兼容坚果云/Alist/群晖等标准 WebDAV（虎啸网盘不是 WebDAV）；" +
-            "密码经 AndroidKeyStore 加密存本地，不明文落盘；恢复页可从 WebDAV 下载备份包。\n" +
+            "SMB 兼容 Windows 共享文件夹（填电脑局域网 IP、共享名、Windows 账号密码，" +
+            "手机与电脑同一局域网）；两者自动上传可同开，依次上传。" +
+            "密码经 AndroidKeyStore 加密存本地，不明文落盘；恢复页可从 WebDAV/SMB 下载备份包。\n" +
             "• Shizuku：手机重启后需重新打开 Shizuku 用无线调试启动（配对只需一次）；" +
             "此前已装成分身的应用请手动卸载分身后重新一键安装。\n" +
             "• 临时缓存是恢复解压、安装暂存等临时文件，备份/恢复后自动清理；" +

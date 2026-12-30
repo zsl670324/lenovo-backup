@@ -12,6 +12,7 @@ import cc.huxiao.backup.core.CryptoUtil
 import cc.huxiao.backup.core.EngineMode
 import cc.huxiao.backup.core.HashUtil
 import cc.huxiao.backup.core.ItemManifest
+import cc.huxiao.backup.core.SmbClient
 import cc.huxiao.backup.core.WebDavClient
 import cc.huxiao.backup.core.ZipUtil
 import kotlinx.coroutines.CancellationException
@@ -146,7 +147,7 @@ object BackupManager {
             sel.includeCallLog, sel.includeMedia, sel.includeCalendar,
             sel.includeSettings, sel.includeLauncher).count { it }
         val totalSteps = categoryCount + 2 +
-            (if (encrypt) 1 else 0) + (if (sel.webDav != null) 1 else 0)
+            (if (encrypt) 1 else 0) + (if (sel.webDav != null) 1 else 0) + (if (sel.smb != null) 1 else 0)
         var completedSteps = 0
         var lastPercent = 0
         val job = currentCoroutineContext()[Job]
@@ -188,7 +189,7 @@ object BackupManager {
 
         val manifest = JSONObject()
             .put("app", "虎啸备份")
-            .put("app_version", "1.4.2")
+            .put("app_version", "1.4.3")
             .put("backup_mode", engine.mode.name)
             .put("created_at", ts)
             .put("incremental", incremental)
@@ -250,6 +251,21 @@ object BackupManager {
             } catch (e: Exception) {
                 // 本地备份已成功，上传失败不推翻备份结果，如实报告
                 extraNote += "WebDAV 上传失败：${e.message}（本地备份已完成）；"
+            }
+            completedSteps++
+        }
+
+        if (sel.smb != null) {
+            report("上传 SMB…")
+            try {
+                SmbClient(sel.smb).upload(finalFile, name) { p ->
+                    report("上传 SMB（$p%）…", p / 100f)
+                }
+                extraNote += "已上传 SMB；"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                extraNote += "SMB 上传失败：${e.message}（本地备份已完成）；"
             }
             completedSteps++
         }

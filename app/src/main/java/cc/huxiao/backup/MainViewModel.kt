@@ -15,6 +15,8 @@ import cc.huxiao.backup.backup.RootlessEngine
 import cc.huxiao.backup.core.BackupSelection
 import cc.huxiao.backup.core.SecureStore
 import cc.huxiao.backup.core.WebDavClient
+import cc.huxiao.backup.core.SmbClient
+import cc.huxiao.backup.core.SmbConfigData
 import cc.huxiao.backup.core.WebDavConfig
 import cc.huxiao.backup.core.ItemManifest
 import cc.huxiao.backup.restore.BackupPackage
@@ -123,6 +125,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var webDavBusy by mutableStateOf(false)
     var webDavFiles by mutableStateOf<List<WebDavClient.RemoteFile>>(emptyList())
 
+    // SMB（局域网 Windows 共享；密码经 SecureStore 加密存本地）
+    var smbHost by mutableStateOf(prefs.getString("smb_host", "") ?: "")
+    var smbShare by mutableStateOf(prefs.getString("smb_share", "") ?: "")
+    var smbSubDir by mutableStateOf(prefs.getString("smb_subdir", "") ?: "")
+    var smbUser by mutableStateOf(prefs.getString("smb_user", "") ?: "")
+    var smbDomain by mutableStateOf(prefs.getString("smb_domain", "") ?: "")
+    var smbPassword by mutableStateOf("")
+    var smbAutoUpload by mutableStateOf(prefs.getBoolean("smb_auto", false))
+    var smbStatus by mutableStateOf("")
+    var smbBusy by mutableStateOf(false)
+    var smbFiles by mutableStateOf<List<SmbClient.RemoteFile>>(emptyList())
+
     // SAF 备份位置（null = Download/HuxiaoBackup）
     var destTreeUri by mutableStateOf<Uri?>(
         prefs.getString("dest_tree_uri", null)?.let { Uri.parse(it) })
@@ -180,6 +194,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         refreshShizuku()
         webDavPassword = SecureStore.get(app, "webdav_password")
+        smbPassword = SecureStore.get(app, "smb_password")
     }
 
     fun saveWebDav() {
@@ -253,6 +268,80 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 webDavStatus = "下载失败：${e.message}"
             } finally { webDavBusy = false }
+        }
+    }
+
+    fun saveSmb() {
+        prefs.edit().putString("smb_host", smbHost.trim())
+            .putString("smb_share", smbShare.trim())
+            .putString("smb_subdir", smbSubDir.trim())
+            .putString("smb_user", smbUser.trim())
+            .putString("smb_domain", smbDomain.trim())
+            .putBoolean("smb_auto", smbAutoUpload).apply()
+        if (smbPassword.isNotEmpty())
+            SecureStore.put(getApplication(), "smb_password", smbPassword)
+        else SecureStore.remove(getApplication(), "smb_password")
+        smbStatus = "已保存"
+    }
+
+    private fun smbConfig(): SmbConfigData? {
+        if (smbHost.isBlank() || smbShare.isBlank() || smbUser.isBlank()) return null
+        return SmbConfigData(smbHost.trim(), smbShare.trim(), smbSubDir.trim(),
+            smbUser.trim(), smbPassword, smbDomain.trim())
+    }
+
+    fun testSmb() {
+        if (smbBusy) return
+        saveSmb()
+        val cfg = smbConfig()
+        if (cfg == null) { smbStatus = "请先填服务器 IP、共享名和账号"; return }
+        smbBusy = true; smbStatus = "正在连接…"
+        viewModelScope.launch {
+            smbStatus = try {
+                withContext(Dispatchers.IO) { SmbClient(cfg).test() }
+            } catch (e: Exception) { "连接失败：${e.message}" }
+            smbBusy = false
+        }
+    }
+
+    fun loadSmbFiles() {
+        if (smbBusy) return
+        val cfg = smbConfig()
+        if (cfg == null) { smbStatus = "请先在设置页填 SMB 服务器、共享名和账号"; return }
+        smbBusy = true; smbStatus = "正在列 SMB 备份…"
+        viewModelScope.launch {
+            try {
+                smbFiles = withContext(Dispatchers.IO) { SmbClient(cfg).listBackups() }
+                smbStatus = if (smbFiles.isEmpty()) "SMB 上没有备份包"
+                    else "SMB 上 ${smbFiles.size} 个备份包"
+            } catch (e: Exception) {
+                smbStatus = "列目录失败：${e.message}"
+            } finally { smbBusy = false }
+        }
+    }
+
+    /** 从 SMB 下载备份包到缓存再打开（加密包走输密码流程） */
+    fun downloadSmbAndOpen(remote: SmbClient.RemoteFile) {
+        if (smbBusy || restoreOpening || restoreBusy) return
+        val cfg = smbConfig() ?: return
+        smbBusy = true
+        viewModelScope.launch {
+            try {
+                val dest = File(getApplication<Application>().cacheDir,
+                    "smb_download/" + remote.name)
+                dest.parentFile?.mkdirs()
+                withContext(Dispatchers.IO) {
+                    SmbClient(cfg).download(remote, dest) { p ->
+                        viewModelScope.launch(Dispatchers.Main) {
+                            smbStatus = "下载 ${remote.name}：$p%"
+                        }
+                    }
+                }
+                smbStatus = "下载完成，正在打开…"
+                openRestorePackage(Uri.fromFile(dest))
+            } catch (e: Exception) {
+                smbStatus = "下载失败：${e.message}"
+            } finally { smbBusy = false }
         }
     }
 
@@ -480,6 +569,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (webDavAutoUpload && webDavConfig() == null) {
             backupDetail = "已开启 WebDAV 自动上传，请先在设置页填地址和账号"; return
         }
+        if (smbAutoUpload && smbConfig() == null) {
+            backupDetail = "已开启 SMB 自动上传，请先在设置页填服务器、共享名和账号"; return
+        }
         busy = true
         progressPercent = 0
         backupDone = false
@@ -493,6 +585,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             includeLauncher = includeLauncher, incremental = incremental,
             encryptPassword = if (encryptEnabled) encryptPassword.toCharArray() else null,
             webDav = if (webDavAutoUpload) webDavConfig() else null,
+            smb = if (smbAutoUpload) smbConfig() else null,
             destTreeUri = destTreeUri)
         backupJob = viewModelScope.launch(Dispatchers.IO) {
             try {

@@ -20,8 +20,8 @@ android {
         applicationId = "cc.huxiao.backup"
         minSdk = 29
         targetSdk = 34
-        versionCode = 18
-        versionName = "1.4.2"
+        versionCode = 19
+        versionName = "1.4.3"
     }
 
     signingConfigs {
@@ -65,4 +65,6 @@ dependencies {
     // Shizuku 官方 API（Maven Central 最新稳定版 13.1.5，2026-12-29 核实）
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
+    // SMB2/3 客户端（Maven Central 最新 0.15.0，Apache-2.0，2026-12-30 核实）
+    implementation("com.hierynomus:smbj:0.15.0")
 }

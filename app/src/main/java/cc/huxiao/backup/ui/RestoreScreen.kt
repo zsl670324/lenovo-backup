@@ -115,6 +115,35 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                 }
             }
         }
+        // SMB 恢复：列出 Windows 共享上的备份包，下载后打开
+        Column(Modifier.fillMaxWidth().glass().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconTile(Icons.Filled.Computer, Cyan)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text("从 SMB 恢复", style = MaterialTheme.typography.titleMedium)
+                    Text("服务器/共享在设置页配置", color = TextSub,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                OutlinedButton(onClick = { vm.loadSmbFiles() },
+                    enabled = !vm.smbBusy && !opening && !vm.restoreBusy) {
+                    Text(if (vm.smbBusy) "处理中…" else "列出备份")
+                }
+            }
+            if (vm.smbStatus.isNotEmpty())
+                Text(vm.smbStatus, style = MaterialTheme.typography.bodySmall, color = TextSub)
+            vm.smbFiles.forEach { f ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(f.name, style = MaterialTheme.typography.bodySmall)
+                        Text(android.text.format.Formatter.formatShortFileSize(ctx, f.size),
+                            color = TextSub, style = MaterialTheme.typography.bodySmall)
+                    }
+                    GradientPill("下载恢复", { vm.downloadSmbAndOpen(f) },
+                        enabled = !vm.smbBusy && !opening && !vm.restoreBusy)
+                }
+            }
+        }
         if (opening) {
             Text("正在打开备份包…", color = TextSub, style = MaterialTheme.typography.bodyMedium)
             LinearProgressIndicator(Modifier.fillMaxWidth())
