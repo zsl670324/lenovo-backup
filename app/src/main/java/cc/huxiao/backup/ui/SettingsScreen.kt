@@ -1,6 +1,7 @@
 package cc.huxiao.backup.ui
 
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -26,8 +27,14 @@ import cc.huxiao.backup.shizuku.ShizukuInstaller
 @Composable
 fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
     var showHelp by rememberSaveable { mutableStateOf(false) }
+    var showCloud by rememberSaveable { mutableStateOf(false) }
+    BackHandler(enabled = showHelp || showCloud) { showHelp = false; showCloud = false }
     if (showHelp) {
         HelpScreen(modifier) { showHelp = false }
+        return
+    }
+    if (showCloud) {
+        CloudScreen(vm, modifier) { showCloud = false }
         return
     }
     LaunchedEffect(Unit) { vm.refreshShizuku(); vm.refreshCacheSize(); vm.refreshTaskHistory() }
@@ -43,7 +50,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
         }
     }
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PageHeader("设置")
 
         GroupTitle("存储")
@@ -67,9 +74,20 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
                 }
             }
         }
-        WebDavSection(vm)
-        SmbSection(vm)
-        S3Section(vm)
+        GroupTitle("网盘")
+        SettingCard {
+            Row(Modifier.fillMaxWidth().clickable { showCloud = true }
+                .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                IconTile(Icons.Filled.Cloud, Primary)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text("网盘备份", style = MaterialTheme.typography.titleMedium)
+                    Text(cloudSummary(vm), color = TextSub,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                Icon(Icons.Filled.ChevronRight, null, tint = TextSub)
+            }
+        }
 
         GroupTitle("安装与权限")
         SettingCard {
@@ -117,14 +135,41 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
                 Icon(Icons.Filled.ChevronRight, null, tint = TextSub)
             }
         }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+/** 网盘入口摘要：各目标配置/自动上传状态 */
+private fun cloudSummary(vm: MainViewModel): String {
+    fun part(name: String, configured: Boolean, auto: Boolean) =
+        name + when { auto && configured -> " 自动上传"; configured -> " 已配置"; else -> " 未配置" }
+    return listOf(
+        part("WebDAV", vm.webDavUrl.isNotBlank(), vm.webDavAutoUpload),
+        part("SMB", vm.smbHost.isNotBlank(), vm.smbAutoUpload),
+        part("S3", vm.s3Bucket.isNotBlank(), vm.s3AutoUpload)
+    ).joinToString(" · ")
+}
+
+/** 网盘备份二级页：WebDAV/SMB/S3 集合一处 */
+@Composable
+private fun CloudScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
+    Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "返回") }
+            Text("网盘备份", style = MaterialTheme.typography.headlineSmall)
+        }
+        WebDavSection(vm)
+        SmbSection(vm)
+        S3Section(vm)
         Spacer(Modifier.height(16.dp))
     }
 }
 
 @Composable
 private fun SettingCard(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().glass().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+    Column(Modifier.fillMaxWidth().glass().padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
 }
 
 @Composable
@@ -148,7 +193,7 @@ private fun SettingRow(icon: ImageVector, tint: androidx.compose.ui.graphics.Col
 
 @Composable
 private fun GroupTitle(text: String) {
-    Text(text, Modifier.padding(top = 8.dp), color = Primary,
+    Text(text, Modifier.padding(top = 4.dp), color = Primary,
         style = MaterialTheme.typography.titleSmall)
 }
 
@@ -157,8 +202,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.5.0"
-        } catch (e: Exception) { "1.5.0" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.5.1"
+        } catch (e: Exception) { "1.5.1" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
