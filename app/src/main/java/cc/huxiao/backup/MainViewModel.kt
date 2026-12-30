@@ -891,7 +891,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     .putString("last_backup_result", lastBackupResult).apply()
                 backupItems = outcome.items
                 backupDetail = "备份完成：${outcome.zipName}（$sizeText）\nSHA-256: ${outcome.zipSha256}" +
-                    if (outcome.extraNote.isNotEmpty()) "\n" + outcome.extraNote else 
+                    if (outcome.extraNote.isNotEmpty()) "\n" + outcome.extraNote else ""
                 backupDone = true
                 TaskLog.record(getApplication(), "备份", outcome.zipName,
                     outcome.zipSize, true, outcome.extraNote)

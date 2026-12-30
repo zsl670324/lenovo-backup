@@ -44,27 +44,28 @@ object AppDataBackup {
             deleteRecursively(); mkdirs()
         }
         val destDir = File(outDir, "appdata").apply { mkdirs() }
-        val failures = mutableListOf<String>()
-        var okCount = 0
+        var failCount = 0
+        val okLabels = mutableListOf<String>()
+        var buOk = false
+        var buTried = false
+        val buPkgs = mutableSetOf<String>()
         try {
             // 1) 一次多包 bu backup：系统确认弹窗只弹一次、密码只输一次
             val valid = targets.mapNotNull { app ->
                 safePkg(app.pkg)?.let { app to it }
-                    ?: run { failures += "${app.label}：包名异常跳过"; null }
+                    ?: run { failCount++; null }
             }
-            var buOk = false
-            var buOut = ""
-            if (valid.isNotEmpty()) {
-                onProgress?.invoke(0, targets.size)
+            // 一次合并 bu 尝试；成功返回 true 并记入清单
+            suspend fun tryBu(list: List<Pair<InstalledApp, String>>): Boolean {
+                if (list.isEmpty()) return false
+                buTried = true
                 val abExt = File(stageExt, "all.ab")
-                // bu 数据流走 stdout（-f 在 AOSP 解析器里不是有效 flag），用重定向落文件
+                // bu 数据流走 stdout，用重定向落文件
                 val cmd = "bu backup -noapk -noobb -noshared -nowidgets " +
-                    valid.joinToString(" ") { it.second } +
+                    list.joinToString(" ") { it.second } +
                     " > ${abExt.absolutePath}"
-                // 超时随包数放宽：等用户输一次密码 + 逐个应用导出数据
-                val timeout = (10 * 60_000L + valid.size * 120_000L).coerceAtMost(60 * 60_000L)
+                val timeout = (10 * 60_000L + list.size * 120_000L).coerceAtMost(60 * 60_000L)
                 val bu = ShizukuInstaller.shell(binder, listOf("sh", "-c", cmd), timeout)
-                buOut = bu.output
                 val head = runCatching {
                     val buf = ByteArray(14)
                     abExt.inputStream().use { ins ->
@@ -76,23 +77,36 @@ object AppDataBackup {
                     }
                     String(buf)
                 }.getOrDefault("")
-                if (bu.ok && abExt.exists() && abExt.length() > 0 &&
-                    head.startsWith("ANDROID BACKUP")) {
+                val ok = bu.ok && abExt.exists() && abExt.length() > 0 &&
+                    head.startsWith("ANDROID BACKUP")
+                if (ok) {
                     val dest = File(destDir, "all.ab")
                     abExt.copyTo(dest, overwrite = true)
-                    val pkgs = org.json.JSONArray(valid.map { it.second })
                     item.add(JSONObject().put("path", "appdata/all.ab")
-                        .put("package", "").put("packages", pkgs)
-                        .put("label", "合并应用数据（${valid.size} 个应用）")
+                        .put("package", "")
+                        .put("packages", org.json.JSONArray(list.map { it.second }))
+                        .put("label", "合并应用数据（${list.size} 个应用）")
                         .put("kind", "bu").put("size", dest.length()))
-                    buOk = true
                 }
                 abExt.delete()
+                if (ok) buPkgs += list.map { it.second }
+                return ok
+            }
+            if (valid.isNotEmpty()) {
+                onProgress?.invoke(0, targets.size)
+                buOk = tryBu(valid)
+                if (!buOk) {
+                    // 合并列表含系统应用（Gboard/Gmail 等）时系统备份服务可能
+                    // 整单拒绝（Unable to invoke backup manager）；排除系统应用重试一次
+                    val nonSystem = valid.filter { !it.first.isSystem }
+                    if (nonSystem.isNotEmpty() && nonSystem.size < valid.size)
+                        buOk = tryBu(nonSystem)
+                }
             }
             // 2) 外部数据/obb 逐个拷贝（无系统弹窗）
             valid.forEachIndexed { idx, (app, pkg) ->
                 onProgress?.invoke(idx, targets.size)
-                var got = buOk
+                var got = pkg in buPkgs
                 for ((src, kind) in listOf(
                     "/sdcard/Android/data/$pkg" to "extdata",
                     "/sdcard/Android/obb/$pkg" to "obb")) {
@@ -110,9 +124,7 @@ object AppDataBackup {
                         got = true
                     } else tarExt.delete()
                 }
-                if (got) okCount++ else failures +=
-                    "${app.label}：合并 bu backup 与外部数据均不可用" +
-                    "（${buOut.lineSequence().firstOrNull() ?: "无输出"}）"
+                if (got) okLabels += app.label else failCount++
             }
             onProgress?.invoke(targets.size, targets.size)
         } finally {
@@ -120,11 +132,16 @@ object AppDataBackup {
             ShizukuInstaller.unbind(ctx, conn)
         }
         item.detail = buildString {
-            append("应用数据成功 $okCount/${targets.size} 个 allowBackup 应用")
+            // 只列成功名单，失败只报数量（用户要求，结果别太长）
+            append("应用数据成功 ${okLabels.size}/${targets.size}")
+            if (okLabels.isNotEmpty()) append("：${okLabels.joinToString("、")}")
+            if (failCount > 0) append("；失败 $failCount 个")
             if (skippedNoFlag > 0) append("；$skippedNoFlag 个未开启 allowBackup 已跳过")
-            if (failures.isNotEmpty()) append("；失败：${failures.joinToString("；")}")
+            if (buTried && !buOk)
+                append("。系统备份服务不可用（bu 失败），成功的是外部数据")
+            else if (buOk) append("。含系统备份（bu）数据")
         }
-        if (okCount == 0 && targets.isNotEmpty()) item.ok = false
+        if (okLabels.isEmpty() && targets.isNotEmpty()) item.ok = false
         return item
     }
 
