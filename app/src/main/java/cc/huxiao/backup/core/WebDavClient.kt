@@ -87,18 +87,22 @@ class WebDavClient(baseUrl: String, private val user: String, private val passwo
     }
 
     /** 上传文件（PUT，流式，带进度回调 percent）；父目录不存在时先 MKCOL 一次重试 */
-    fun upload(file: File, remoteName: String, onProgress: (Int) -> Unit = {}) {
+    fun upload(file: File, remoteName: String,
+               isCancelled: (() -> Boolean)? = null,
+               onProgress: (Int) -> Unit = {}) {
         val url = base + encodePath(remoteName)
-        var code = putOnce(url, file, onProgress)
+        var code = putOnce(url, file, isCancelled, onProgress)
         if (code == 409 || code == 404) {
             // 父集合不存在：尝试建 base 目录后重试
             runCatching { val c = open(base, "MKCOL"); c.responseCode; c.disconnect() }
-            code = putOnce(url, file, onProgress)
+            code = putOnce(url, file, isCancelled, onProgress)
         }
         if (code !in 200..299) throw IllegalStateException("上传失败：服务器返回 $code")
     }
 
-    private fun putOnce(url: String, file: File, onProgress: (Int) -> Unit): Int {
+    private fun putOnce(url: String, file: File,
+                        isCancelled: (() -> Boolean)?,
+                        onProgress: (Int) -> Unit): Int {
         val conn = open(url, "PUT")
         conn.doOutput = true
         conn.setRequestProperty("Content-Type", "application/octet-stream")
@@ -111,7 +115,7 @@ class WebDavClient(baseUrl: String, private val user: String, private val passwo
                 val buf = ByteArray(65536)
                 while (true) {
                     if (isCancelled?.invoke() == true)
-                        throw kotlinx.coroutines.CancellationException("恢复已取消")
+                        throw kotlinx.coroutines.CancellationException("已取消")
                     val n = ins.read(buf)
                     if (n < 0) break
                     out.write(buf, 0, n)
@@ -127,8 +131,9 @@ class WebDavClient(baseUrl: String, private val user: String, private val passwo
     }
 
     /** 下载远程文件到本地（GET，带进度） */
-    fun download(remote: RemoteFile, dest: File, onProgress: (Int) -> Unit = {},
-                 isCancelled: (() -> Boolean)? = null) {
+    fun download(remote: RemoteFile, dest: File,
+                 isCancelled: (() -> Boolean)? = null,
+                 onProgress: (Int) -> Unit = {}) {
         val url = if (remote.href.startsWith("http")) remote.href
             else base + encodePath(remote.name)
         val conn = open(url, "GET")
@@ -145,7 +150,7 @@ class WebDavClient(baseUrl: String, private val user: String, private val passwo
                 val buf = ByteArray(65536)
                 while (true) {
                     if (isCancelled?.invoke() == true)
-                        throw kotlinx.coroutines.CancellationException("恢复已取消")
+                        throw kotlinx.coroutines.CancellationException("已取消")
                     val n = ins.read(buf)
                     if (n < 0) break
                     out.write(buf, 0, n)

@@ -94,7 +94,9 @@ class SmbClient(private val cfg: SmbConfigData) {
     }
 
     /** 上传文件（流式，进度回调 percent；回调抛 CancellationException 可取消） */
-    fun upload(file: File, remoteName: String, onProgress: (Int) -> Unit = {}) {
+    fun upload(file: File, remoteName: String,
+               isCancelled: (() -> Boolean)? = null,
+               onProgress: (Int) -> Unit = {}) {
         withShare { share ->
             ensureSubDir(share)
             share.openFile(remotePath(remoteName),
@@ -108,7 +110,7 @@ class SmbClient(private val cfg: SmbConfigData) {
                         val buf = ByteArray(65536)
                         while (true) {
                             if (isCancelled?.invoke() == true)
-                                throw kotlinx.coroutines.CancellationException("恢复已取消")
+                                throw kotlinx.coroutines.CancellationException("已取消")
                             val n = ins.read(buf)
                             if (n < 0) break
                             out.write(buf, 0, n)
@@ -123,8 +125,9 @@ class SmbClient(private val cfg: SmbConfigData) {
     }
 
     /** 下载远程备份包到本地（流式，进度回调） */
-    fun download(remote: RemoteFile, dest: File, onProgress: (Int) -> Unit = {},
-                 isCancelled: (() -> Boolean)? = null) {
+    fun download(remote: RemoteFile, dest: File,
+                 isCancelled: (() -> Boolean)? = null,
+                 onProgress: (Int) -> Unit = {}) {
         withShare { share ->
             if (!share.fileExists(remotePath(remote.name)))
                 throw IllegalStateException("SMB 上文件不存在：${remote.name}")
@@ -139,7 +142,7 @@ class SmbClient(private val cfg: SmbConfigData) {
                         val buf = ByteArray(65536)
                         while (true) {
                             if (isCancelled?.invoke() == true)
-                                throw kotlinx.coroutines.CancellationException("恢复已取消")
+                                throw kotlinx.coroutines.CancellationException("已取消")
                             val n = ins.read(buf)
                             if (n < 0) break
                             out.write(buf, 0, n)
