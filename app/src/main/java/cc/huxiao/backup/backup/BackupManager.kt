@@ -188,7 +188,7 @@ object BackupManager {
 
         val manifest = JSONObject()
             .put("app", "虎啸备份")
-            .put("app_version", "1.4.1")
+            .put("app_version", "1.4.2")
             .put("backup_mode", engine.mode.name)
             .put("created_at", ts)
             .put("incremental", incremental)
@@ -204,17 +204,23 @@ object BackupManager {
         }
         File(stage, "manifest.json").writeText(manifest.toString(2))
 
-        report("打包 Zip…")
-        ZipUtil.zipDir(stage, zip)
-        completedSteps++
-
+        // 打包边删暂存；加密时 Zip 直写分块加密流，不落明文 zip，
+        // 缓存峰值从「暂存+zip+enc 三份」降到约一份，10GB 级不再爆缓存/内存
         var finalFile = zip
         var name = "huxiao-backup-$ts.zip"
         if (encrypt) {
-            report("加密备份包（AES-256-GCM）…")
-            CryptoUtil.encryptFile(zip, encFile, sel.encryptPassword!!)
+            report("打包并加密（AES-256-GCM 分块流式）…")
+            encFile.outputStream().buffered().use { out ->
+                CryptoUtil.EncryptingOutputStream(out, sel.encryptPassword!!).use { enc ->
+                    ZipUtil.zipDirTo(stage, enc, deleteSource = true)
+                }
+            }
             finalFile = encFile
             name = "huxiao-backup-$ts.zip.enc"
+            completedSteps += 2
+        } else {
+            report("打包 Zip…")
+            zip.outputStream().use { ZipUtil.zipDirTo(stage, it, deleteSource = true) }
             completedSteps++
         }
 

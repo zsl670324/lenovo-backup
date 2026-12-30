@@ -525,6 +525,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (outcome.extraNote.isNotEmpty()) "\n" + outcome.extraNote else 
                 backupDone = true
                 loadRecentBackups()
+            } catch (e: OutOfMemoryError) {
+                lastBackupResult = "失败"
+                backupDetail = "备份失败：内存不足（数据量过大）。请减少勾选范围后重试，缓存已自动清理。"
+                backupDone = false
             } catch (e: CancellationException) {
                 lastBackupResult = "已取消"
                 backupDetail = "备份已取消"
@@ -591,6 +595,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.IO) { RestoreManager.clearRestoredData(pkg) }
                 }
                 refreshCacheSize()
+            } catch (e: OutOfMemoryError) {
+                restoreDetail = "恢复失败：内存不足（备份包过大）"
             } catch (e: Exception) {
                 restoreDetail = "恢复失败：${e.message}"
             } finally {
