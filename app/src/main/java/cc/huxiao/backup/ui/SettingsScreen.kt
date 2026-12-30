@@ -127,8 +127,8 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
                         if (showAppPwd) "隐藏密码" else "显示密码")
                 }
             }
-            Text("备份应用数据（allowBackup）时，每个可备份应用都会弹出系统「完全备份」窗口，" +
-                "逐个输入这里预设的同一个密码并点「备份我的数据」。恢复应用数据时系统弹窗同样输这个密码。" +
+            Text("备份应用数据（allowBackup）时，全部可备份应用合并一次备份，系统「完全备份」窗口只弹一次，" +
+                "输入这里预设的密码并点「备份我的数据」即可（系统限制：密码只能在弹窗里手输，无法预填）。恢复应用数据时系统弹窗同样只输一次这个密码。" +
                 "密码经 AndroidKeyStore 加密存本地。",
                 style = MaterialTheme.typography.bodySmall, color = TextSub)
             OutlinedTextField(vm.appDataPassword, { vm.appDataPassword = it },
@@ -522,7 +522,7 @@ private fun HelpScreen(modifier: Modifier, onBack: () -> Unit) {
             "• 备份文件名为 huxiao-backup-<时间戳>.zip（加密为 .zip.enc），" +
             "增量备份的基础包也在备份位置查找，请勿删除。\n" +
             "• 加密密码自设，设置时需二次输入确认（可显示明文核对），忘记无法恢复；加密时自动全量备份。\n" +
-            "• 应用数据备份时每个可备份应用都会弹系统「完全备份」窗口，逐个输设置页预设的应用数据密码（同一个）；预设密码同样二次确认、KeyStore 加密保存。\n" +
+            "• 应用数据备份时全部可备份应用合并一次，系统「完全备份」窗口只弹一次，输设置页预设的应用数据密码即可（系统限制无法预填）；预设密码同样二次确认、KeyStore 加密保存。\n" +
             "• WebDAV 兼容坚果云/Alist/群晖等标准 WebDAV（虎啸网盘不是 WebDAV）；" +
             "SMB 兼容 Windows 共享文件夹（填电脑局域网 IP、共享名、Windows 账号密码，" +
             "手机与电脑同一局域网）；两者自动上传可同开，依次上传。" +

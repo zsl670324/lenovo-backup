@@ -285,7 +285,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             SecureStore.put(getApplication(), "appdata_password", appDataPassword)
         else SecureStore.remove(getApplication(), "appdata_password")
         appDataPasswordStatus = if (appDataPassword.isEmpty()) "已清除预设密码"
-            else "已保存。备份应用数据时，每个应用弹出的系统「完全备份」窗口都输入这个密码"
+            else "已保存。备份应用数据时系统「完全备份」窗口只弹一次，输入这个密码即可"
     }
 
     fun saveWebDav() {

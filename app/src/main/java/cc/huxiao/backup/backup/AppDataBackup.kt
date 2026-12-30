@@ -11,8 +11,11 @@ import java.io.File
  *
  * 现实降级（如实说明，不假装成功）：Android 12+/17 上 adb backup 路径
  * （bu backup）多数机型已不可用或需系统确认弹窗，大厂应用普遍
- * allowBackup=false 直接跳过。对 allowBackup=true 的已选应用逐个尝试：
- *  1. bu backup 导出 .ab（60 秒超时，挂起等确认则强杀并记录原因）；
+ * allowBackup=false 直接跳过。对 allowBackup=true 的已选应用：
+ *  1. 一次 bu backup 带全部包名导出合并 .ab——AOSP bu 解析器接受多个
+ *     PACKAGE 参数、单次 adbBackup 调用，系统「完全备份」确认弹窗只弹
+ *     一次、只输一次密码（bu 无 -p/--password 密码参数，未知 flag 会被
+ *     忽略，密码只能在系统弹窗里输，无法预填/自动填）；
  *  2. 外部数据目录 /sdcard/Android/data/<pkg> 与 obb（shell 可读部分）拷贝。
  * 任一成功即记入清单；全失败的应用在 detail 里列明跳过原因。
  * shell 身份写不了本应用私有 cacheDir，先落 getExternalFilesDir 再搬进暂存。
@@ -44,24 +47,52 @@ object AppDataBackup {
         val failures = mutableListOf<String>()
         var okCount = 0
         try {
-            targets.forEachIndexed { idx, app ->
-                onProgress?.invoke(idx, targets.size)
-                val pkg = safePkg(app.pkg)
-                if (pkg == null) { failures += "${app.label}：包名异常跳过"; return@forEachIndexed }
-                var got = false
-                // 1) bu backup（adb backup 路径，新系统多半失败/等确认）
-                val abExt = File(stageExt, "$pkg.ab")
-                val bu = ShizukuInstaller.shell(binder,
-                    listOf("bu", "backup", "-f", abExt.absolutePath, pkg), 60_000)
-                if (bu.ok && abExt.exists() && abExt.length() > 0) {
-                    val dest = File(destDir, "$pkg.ab")
-                    abExt.copyTo(dest, overwrite = true); abExt.delete()
-                    item.add(JSONObject().put("path", "appdata/$pkg.ab")
-                        .put("package", pkg).put("label", app.label)
+            // 1) 一次多包 bu backup：系统确认弹窗只弹一次、密码只输一次
+            val valid = targets.mapNotNull { app ->
+                safePkg(app.pkg)?.let { app to it }
+                    ?: run { failures += "${app.label}：包名异常跳过"; null }
+            }
+            var buOk = false
+            var buOut = ""
+            if (valid.isNotEmpty()) {
+                onProgress?.invoke(0, targets.size)
+                val abExt = File(stageExt, "all.ab")
+                // bu 数据流走 stdout（-f 在 AOSP 解析器里不是有效 flag），用重定向落文件
+                val cmd = "bu backup -noapk -noobb -noshared -nowidgets " +
+                    valid.joinToString(" ") { it.second } +
+                    " > ${abExt.absolutePath}"
+                // 超时随包数放宽：等用户输一次密码 + 逐个应用导出数据
+                val timeout = (10 * 60_000L + valid.size * 120_000L).coerceAtMost(60 * 60_000L)
+                val bu = ShizukuInstaller.shell(binder, listOf("sh", "-c", cmd), timeout)
+                buOut = bu.output
+                val head = runCatching {
+                    val buf = ByteArray(14)
+                    abExt.inputStream().use { ins ->
+                        var n = 0
+                        while (n < buf.size) {
+                            val r = ins.read(buf, n, buf.size - n)
+                            if (r < 0) break; n += r
+                        }
+                    }
+                    String(buf)
+                }.getOrDefault("")
+                if (bu.ok && abExt.exists() && abExt.length() > 0 &&
+                    head.startsWith("ANDROID BACKUP")) {
+                    val dest = File(destDir, "all.ab")
+                    abExt.copyTo(dest, overwrite = true)
+                    val pkgs = org.json.JSONArray(valid.map { it.second })
+                    item.add(JSONObject().put("path", "appdata/all.ab")
+                        .put("package", "").put("packages", pkgs)
+                        .put("label", "合并应用数据（${valid.size} 个应用）")
                         .put("kind", "bu").put("size", dest.length()))
-                    got = true
+                    buOk = true
                 }
-                // 2) 外部数据/obb 目录（shell 可读部分）
+                abExt.delete()
+            }
+            // 2) 外部数据/obb 逐个拷贝（无系统弹窗）
+            valid.forEachIndexed { idx, (app, pkg) ->
+                onProgress?.invoke(idx, targets.size)
+                var got = buOk
                 for ((src, kind) in listOf(
                     "/sdcard/Android/data/$pkg" to "extdata",
                     "/sdcard/Android/obb/$pkg" to "obb")) {
@@ -80,7 +111,8 @@ object AppDataBackup {
                     } else tarExt.delete()
                 }
                 if (got) okCount++ else failures +=
-                    "${app.label}：bu backup 与外部数据均不可用（${bu.output.lineSequence().firstOrNull() ?: "无输出"}）"
+                    "${app.label}：合并 bu backup 与外部数据均不可用" +
+                    "（${buOut.lineSequence().firstOrNull() ?: "无输出"}）"
             }
             onProgress?.invoke(targets.size, targets.size)
         } finally {
@@ -112,15 +144,17 @@ object AppDataBackup {
         try {
             for (i in 0 until item.entries.length()) {
                 val e = item.entries.getJSONObject(i)
-                val pkg = safePkg(e.optString("package")) ?: continue
+                // 合并包 package 为空、packages 为数组；旧版逐包条目 package 有值
+                val pkg = safePkg(e.optString("package")) ?: "all"
                 val src = File(pkgDir, e.optString("path"))
                 if (!src.exists()) { failures += "$pkg：文件缺失"; continue }
                 total++
                 val staged = File(stageExt, src.name)
                 src.copyTo(staged, overwrite = true)
                 val result = when (e.optString("kind")) {
-                    "bu" -> ShizukuInstaller.shell(binder,
-                        listOf("bu", "restore", staged.absolutePath), 60_000)
+                    // bu restore 数据流走 stdin；合并包只弹一次确认、输一次密码
+                    "bu" -> ShizukuInstaller.shell(binder, listOf("sh", "-c",
+                        "bu restore < ${staged.absolutePath}"), 30 * 60_000L)
                     "extdata" -> ShizukuInstaller.shell(binder, listOf("sh", "-c",
                         "mkdir -p /sdcard/Android/data && tar -xf ${staged.absolutePath} -C /sdcard/Android/data"),
                         120_000)

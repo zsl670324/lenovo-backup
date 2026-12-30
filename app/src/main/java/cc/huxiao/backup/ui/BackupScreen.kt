@@ -170,10 +170,10 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
                             style = MaterialTheme.typography.bodySmall)
                     }
                     CheckRow("应用数据（allowBackup，Shizuku）", Icons.Filled.Storage, Cyan, vm.includeAppData) { vm.includeAppData = it }
-                    if (vm.includeAppData) Text("仅对已选且开启 allowBackup 的应用尝试导出数据（bu backup+外部数据），大厂应用基本不支持、会列明跳过；需 Shizuku 就绪。聊天记录/登录状态仍无法备份。备份时每个可备份应用都会弹出系统「完全备份」窗口，逐个输入设置页预设的应用数据密码（同一个）并点「备份我的数据」。" +
+                    if (vm.includeAppData) Text("仅对已选且开启 allowBackup 的应用尝试导出数据（bu backup+外部数据），大厂应用基本不支持、会列明跳过；需 Shizuku 就绪。聊天记录/登录状态仍无法备份。备份时系统「完全备份」窗口只弹一次（全部可备份应用合并一次备份），输入设置页预设的应用数据密码并点「备份我的数据」即可。" +
                         if (vm.appDataPassword.isEmpty())
                             "尚未预设密码：请先到设置页「应用数据备份密码」设置并二次确认，否则弹窗时容易输错。"
-                        else "已预设密码，弹窗时输预设的那个即可。",
+                        else "已预设密码，弹窗时输预设的那个即可，只需输一次。",
                         Modifier.padding(start = 16.dp, end = 16.dp), color = TextSub,
                         style = MaterialTheme.typography.bodySmall)
                     if (vm.webDavAutoUpload) Text("备份完成自动上传 WebDAV（设置页配置）",
