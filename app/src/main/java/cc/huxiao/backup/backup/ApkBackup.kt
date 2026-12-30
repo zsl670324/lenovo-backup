@@ -45,10 +45,11 @@ object ApkBackup {
             for (src in app.sourceDirs) {
                 val name = "${app.pkg}_${idx}.apk"
                 val dest = File(outDir, name)
-                val sha = java.util.zip.ZipFile(src).let {
-                    it.close(); HashUtil.sha256(File(src))
+                // 单遍复制+哈希（旧版读源文件三遍：验 zip、哈希源、复制、哈希副本，
+                // 大应用多时白白多读几 GB IO）
+                val sha = File(src).inputStream().buffered().use {
+                    HashUtil.copyAndHash(it, dest)
                 }
-                File(src).copyTo(dest, overwrite = true)
                 item.add(JSONObject()
                     .put("path", "apk/$name")
                     .put("package", app.pkg)
@@ -58,7 +59,7 @@ object ApkBackup {
                     .put("isSplit", idx > 0)
                     .put("isSystem", app.isSystem)
                     .put("size", dest.length())
-                    .put("sha256", HashUtil.sha256(dest)))
+                    .put("sha256", sha))
                 idx++
             }
             item

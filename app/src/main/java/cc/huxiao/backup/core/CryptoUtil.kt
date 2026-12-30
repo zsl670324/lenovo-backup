@@ -120,10 +120,23 @@ object CryptoUtil {
         }
     }
 
-    fun encryptFile(src: File, dest: File, password: CharArray) {
-        dest.outputStream().buffered().use { out ->
+    /** 流式分块加密文件；onProgress 回调已加密字节（节流由调用方做） */
+    fun encryptFile(src: File, dest: File, password: CharArray,
+                    onProgress: ((doneBytes: Long, totalBytes: Long) -> Unit)? = null) {
+        val total = src.length()
+        var done = 0L
+        dest.outputStream().buffered(262144).use { out ->
             EncryptingOutputStream(out, password).use { enc ->
-                src.inputStream().buffered().use { it.copyTo(enc, 65536) }
+                src.inputStream().buffered(262144).use { ins ->
+                    val buf = ByteArray(262144)
+                    while (true) {
+                        val n = ins.read(buf)
+                        if (n < 0) break
+                        enc.write(buf, 0, n)
+                        done += n
+                        onProgress?.invoke(done, total)
+                    }
+                }
             }
         }
     }

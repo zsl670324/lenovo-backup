@@ -6,8 +6,11 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.content.ContentValues
 import androidx.documentfile.provider.DocumentFile
+import android.os.StatFs
+import cc.huxiao.backup.BackupService
 import cc.huxiao.backup.core.BackupEngine
 import cc.huxiao.backup.core.BackupSelection
+import cc.huxiao.backup.core.CrashLog
 import cc.huxiao.backup.core.CryptoUtil
 import cc.huxiao.backup.core.EngineMode
 import cc.huxiao.backup.core.HashUtil
@@ -156,7 +159,19 @@ object BackupManager {
             val percent = (((completedSteps + stepFraction) * 100f) / totalSteps)
                 .toInt().coerceIn(0, 100)
             lastPercent = maxOf(lastPercent, percent) // 只增不减
+            // 面包屑+前台通知：进程被杀时下次启动能看到中断在哪个阶段/文件
+            CrashLog.breadcrumb(ctx, "$lastPercent% $text")
+            BackupService.update(ctx, text, lastPercent)
             onProgress(text, lastPercent)
+        }
+        fun fmtSize(bytes: Long): String =
+            android.text.format.Formatter.formatShortFileSize(ctx, bytes)
+        /** 阶段空间预检：不足提前明确报错，不要写到一半 ENOSPC 崩/失败 */
+        fun requireFreeSpace(needed: Long, phase: String) {
+            val free = StatFs(ctx.cacheDir.path).availableBytes
+            if (free < needed) throw IllegalStateException(
+                "$phase 空间不足：需要约 ${fmtSize(needed)}，可用 ${fmtSize(free)}。" +
+                "请清理手机存储或减少备份范围后重试。")
         }
         val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         // 清理历史残留（旧 ts 目录与旧打包 zip），避免缓存越积越大
@@ -189,7 +204,7 @@ object BackupManager {
 
         val manifest = JSONObject()
             .put("app", "虎啸备份")
-            .put("app_version", "1.4.3")
+            .put("app_version", "1.4.4")
             .put("backup_mode", engine.mode.name)
             .put("created_at", ts)
             .put("incremental", incremental)
@@ -205,26 +220,42 @@ object BackupManager {
         }
         File(stage, "manifest.json").writeText(manifest.toString(2))
 
-        // 打包边删暂存；加密时 Zip 直写分块加密流，不落明文 zip，
-        // 缓存峰值从「暂存+zip+enc 三份」降到约一份，10GB 级不再爆缓存/内存
+        // v1.4.4 打包路线（加密 10GB 在 70% 卡死闪退后改）：
+        // 先打包明文 zip 到缓存（边打包边删暂存，进度细化到文件名），
+        // 加密时再流式分块加密 zip→enc，加密完删明文 zip。
+        // 不再 Zip 直写加密流：嵌套流（ZipOutputStream→缓冲→分块 GCM）
+        // 在大包下是主要嫌疑，且明文 zip 可独立校验、加密进度可量化。
+        // 缓存峰值：打包约一份，加密时 zip+enc 两份，写入备份位置时 enc+副本两份；
+        // 每阶段前做空间预检，不足明确报错。
+        val stageBytes = stage.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        requireFreeSpace(stageBytes / 10 + 512L * 1024 * 1024, "打包")
+        report("打包 Zip（共 ${fmtSize(stageBytes)}）…")
+        zip.outputStream().use { out ->
+            ZipUtil.zipDirTo(stage, out, deleteSource = true) { rel, done, total ->
+                report("打包 $rel",
+                    if (total > 0) done.toFloat() / total else 1f)
+            }
+        }
+        completedSteps++
+
         var finalFile = zip
         var name = "huxiao-backup-$ts.zip"
         if (encrypt) {
-            report("打包并加密（AES-256-GCM 分块流式）…")
-            encFile.outputStream().buffered().use { out ->
-                CryptoUtil.EncryptingOutputStream(out, sel.encryptPassword!!).use { enc ->
-                    ZipUtil.zipDirTo(stage, enc, deleteSource = true)
-                }
+            requireFreeSpace(zip.length() + 512L * 1024 * 1024, "加密")
+            report("加密备份包（AES-256-GCM 分块流式）…")
+            CryptoUtil.encryptFile(zip, encFile, sel.encryptPassword!!) { done, total ->
+                report("加密中 ${fmtSize(done)} / ${fmtSize(total)}",
+                    if (total > 0) done.toFloat() / total else 1f)
             }
+            zip.delete() // 明文 zip 用完即删，缓存只剩 enc
             finalFile = encFile
             name = "huxiao-backup-$ts.zip.enc"
-            completedSteps += 2
-        } else {
-            report("打包 Zip…")
-            zip.outputStream().use { ZipUtil.zipDirTo(stage, it, deleteSource = true) }
             completedSteps++
         }
 
+        // 写入 Download 时与缓存同卷、峰值两份；SAF 自选目录可能是 U 盘，不按缓存卷预检
+        if (sel.destTreeUri == null)
+            requireFreeSpace(finalFile.length() + 512L * 1024 * 1024, "写入备份位置")
         report("写入备份位置…")
         writeToDestination(ctx, sel, finalFile, name)
         val completedAt = System.currentTimeMillis() // 写入完成时刻，状态卡/恢复页共用
