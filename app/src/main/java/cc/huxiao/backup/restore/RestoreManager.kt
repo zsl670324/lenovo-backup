@@ -11,6 +11,9 @@ import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.webkit.MimeTypeMap
+import cc.huxiao.backup.backup.CalendarBackup
+import cc.huxiao.backup.backup.SettingsBackup
+import cc.huxiao.backup.core.CryptoUtil
 import cc.huxiao.backup.core.HashUtil
 import cc.huxiao.backup.core.ItemManifest
 import cc.huxiao.backup.core.ZipUtil
@@ -24,17 +27,42 @@ data class RestoreResult(val type: String, val ok: Boolean, val detail: String)
 
 object RestoreManager {
 
-    /** 从用户选择的 zip Uri 解包并解析 manifest */
-    fun openPackage(ctx: Context, zipUri: Uri): BackupPackage {
+    /** 所选文件是否为加密备份包（读文件头 magic） */
+    fun isEncryptedPackage(ctx: Context, uri: Uri): Boolean = runCatching {
+        ctx.contentResolver.openInputStream(uri)?.use { ins ->
+            CryptoUtil.isEncryptedStream(ins).first
+        } ?: false
+    }.getOrDefault(false)
+
+    /**
+     * 从用户选择的 zip Uri 解包并解析 manifest。
+     * 加密包（.zip.enc）须传 password，密码错误抛 IllegalStateException。
+     * 增量包的 skipped 条目从基础包（Download/HuxiaoBackup 或 SAF 备份位置）拼回。
+     */
+    fun openPackage(ctx: Context, zipUri: Uri, password: CharArray? = null): BackupPackage {
         // 打开新包前清理上次恢复残留；restore 目录在恢复后保留（APK 逐个安装要用），下次开包时清
         val dir = File(ctx.cacheDir, "restore").apply { deleteRecursively(); mkdirs() }
         val tmpZip = File(ctx.cacheDir, "restore_in.zip")
+        val tmpEnc = File(ctx.cacheDir, "restore_in.zip.enc")
         try {
-            ctx.contentResolver.openInputStream(zipUri)?.use { HashUtil.copyAndHash(it, tmpZip) }
+            ctx.contentResolver.openInputStream(zipUri)?.use { HashUtil.copyAndHash(it, tmpEnc) }
                 ?: throw IllegalStateException("无法读取所选文件")
+            if (CryptoUtil.isEncrypted(tmpEnc)) {
+                if (password == null || password.isEmpty())
+                    throw IllegalStateException("这是加密备份包，需要输入密码")
+                try {
+                    CryptoUtil.decryptFile(tmpEnc, tmpZip, password)
+                } catch (e: Exception) {
+                    throw IllegalStateException("解密失败：密码错误或文件损坏")
+                }
+            } else {
+                tmpEnc.copyTo(tmpZip, overwrite = true)
+            }
             ZipUtil.unzip(tmpZip, dir)
         } finally {
             tmpZip.delete() // 成功/异常都删临时 zip
+            tmpEnc.delete()
+            password?.fill('\u0000')
         }
         val mf = File(dir, "manifest.json")
         if (!mf.exists()) {
@@ -44,13 +72,104 @@ object RestoreManager {
         val obj = JSONObject(mf.readText())
         val arr = obj.getJSONArray("items")
         val items = (0 until arr.length()).map { ItemManifest.fromJson(arr.getJSONObject(it)) }
+        if (obj.optBoolean("incremental")) resolveIncremental(ctx, dir, obj, items)
         return BackupPackage(dir, obj, items)
+    }
+
+    /**
+     * 增量包拼齐：skipped 条目从基础包 zip 按 path 抽回。
+     * 基础包在 Download/HuxiaoBackup（MediaStore 按名查）或 SAF 备份位置找；
+     * 基础包本身是增量包则递归（深度上限 10，防环）。找不到的条目保持缺失，
+     * 恢复/安装时会如实报失败，不假装完整。
+     */
+    private fun resolveIncremental(ctx: Context, dir: File, manifest: JSONObject,
+                                   items: List<ItemManifest>, depth: Int = 0,
+                                   visited: MutableSet<String> = mutableSetOf()) {
+        if (depth > 10) return
+        val baseName = manifest.optString("base_backup")
+        if (baseName.isEmpty() || !visited.add(baseName)) return
+        val missing = mutableListOf<String>()
+        for (item in items) {
+            for (i in 0 until item.entries.length()) {
+                val e = item.entries.getJSONObject(i)
+                if (e.optBoolean("skipped")) {
+                    val path = e.optString("path")
+                    if (path.isNotEmpty() && !File(dir, path).exists()) missing += path
+                }
+            }
+        }
+        if (missing.isEmpty()) return
+        val baseZip = findBasePackage(ctx, baseName) ?: return
+        try {
+            java.util.zip.ZipFile(baseZip).use { zf ->
+                for (path in missing) {
+                    val entry = zf.getEntry(path) ?: continue
+                    val out = File(dir, path)
+                    out.parentFile?.mkdirs()
+                    zf.getInputStream(entry).use { ins ->
+                        out.outputStream().use { ins.copyTo(it) }
+                    }
+                }
+                // 基础包也是增量包：用它的 manifest 继续往上拼仍缺失的
+                val baseManifestEntry = zf.getEntry("manifest.json")
+                if (baseManifestEntry != null) {
+                    val baseManifest = JSONObject(
+                        zf.getInputStream(baseManifestEntry).bufferedReader().readText())
+                    if (baseManifest.optBoolean("incremental")) {
+                        resolveIncremental(ctx, dir, baseManifest, items, depth + 1, visited)
+                    }
+                }
+            }
+        } catch (e: Exception) { /* 基础包损坏/加密：条目保持缺失，恢复时报失败 */ }
+        finally { baseZip.delete() }
+    }
+
+    /** 按文件名找基础包并拷到缓存临时文件；找不到返回 null */
+    private fun findBasePackage(ctx: Context, baseName: String): File? {
+        val tmp = File(ctx.cacheDir, "restore_base.zip")
+        // 1) SAF 备份位置
+        val prefs = ctx.getSharedPreferences("huxiao_backup", Context.MODE_PRIVATE)
+        val treeUriStr = prefs.getString("dest_tree_uri", null)
+        if (!treeUriStr.isNullOrEmpty()) {
+            val found = runCatching {
+                val dir = androidx.documentfile.provider.DocumentFile
+                    .fromTreeUri(ctx, Uri.parse(treeUriStr))
+                val doc = dir?.findFile(baseName)
+                if (doc != null && doc.exists()) {
+                    ctx.contentResolver.openInputStream(doc.uri)?.use {
+                        HashUtil.copyAndHash(it, tmp)
+                    }
+                    tmp.exists() && tmp.length() > 0
+                } else false
+            }.getOrDefault(false)
+            if (found) return tmp
+        }
+        // 2) Download/HuxiaoBackup（MediaStore 按显示名查）
+        return runCatching {
+            var result: File? = null
+            ctx.contentResolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.MediaColumns._ID),
+                "${MediaStore.MediaColumns.DISPLAY_NAME}=?", arrayOf(baseName), null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val uri = android.content.ContentUris.withAppendedId(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI, c.getLong(0))
+                    ctx.contentResolver.openInputStream(uri)?.use {
+                        HashUtil.copyAndHash(it, tmp)
+                    }
+                    if (tmp.exists() && tmp.length() > 0) result = tmp
+                }
+            }
+            result
+        }.getOrNull()
     }
 
     /** 本应用临时缓存目录（恢复解压/备份暂存/安装暂存/更新包），不含下载目录的备份包 */
     private fun cacheTargets(ctx: Context): List<File> = listOfNotNull(
         File(ctx.cacheDir, "restore"),
         File(ctx.cacheDir, "restore_in.zip"),
+        File(ctx.cacheDir, "restore_in.zip.enc"),
+        File(ctx.cacheDir, "restore_base.zip"),
+        File(ctx.cacheDir, "webdav_download"),
         File(ctx.cacheDir, "backup"),
         File(ctx.cacheDir, "update"),
         ctx.getExternalFilesDir(null)?.let { File(it, "install-tmp") },
@@ -87,7 +206,8 @@ object RestoreManager {
         }
         runCatching {
             pkg.dir.listFiles()?.filter {
-                it.isFile && (it.name.endsWith(".vcf") || it.name == "calllog.json")
+                it.isFile && (it.name.endsWith(".vcf") || it.name == "calllog.json" ||
+                    it.name == "calendar.json" || it.name == "settings.json")
             }?.forEach { it.delete() }
         }
     }
@@ -241,6 +361,30 @@ object RestoreManager {
         } catch (e: Exception) {
             RestoreResult("calllog", false, "通话记录导入失败: ${e.message}")
         }
+    }
+
+    fun restoreCalendar(ctx: Context, pkg: BackupPackage): RestoreResult = try {
+        val (added, skipped, failed) = CalendarBackup.restore(ctx, pkg.dir)
+        RestoreResult("calendar", failed == 0,
+            "导入 $added 个事件，跳过重复 $skipped 个，失败 $failed 个")
+    } catch (e: Exception) {
+        RestoreResult("calendar", false, "日历恢复失败: ${e.message}")
+    }
+
+    fun restoreSettings(ctx: Context, pkg: BackupPackage): RestoreResult = try {
+        val (ok, skipped, note) = SettingsBackup.restore(ctx, pkg.dir)
+        RestoreResult("settings", ok > 0 || skipped == 0,
+            "写回 $ok 项，跳过 $skipped 项" + if (note.isNotEmpty()) "（$note）" else "")
+    } catch (e: Exception) {
+        RestoreResult("settings", false, "系统设置恢复失败: ${e.message}")
+    }
+
+    /** 桌面清单只展示不自动恢复（ZUI 布局/小部件读不到） */
+    fun launcherSummary(pkg: BackupPackage): RestoreResult {
+        val item = pkg.items.firstOrNull { it.type == "launcher" }
+            ?: return RestoreResult("launcher", false, "备份包中没有桌面清单")
+        return RestoreResult("launcher", true,
+            item.detail + "；请对照清单手动摆放桌面图标与小部件")
     }
 
     /** 媒体写回 Download/HuxiaoBackup-restore/ */

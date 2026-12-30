@@ -13,6 +13,9 @@ import cc.huxiao.backup.backup.BackupManager
 import cc.huxiao.backup.backup.InstalledApp
 import cc.huxiao.backup.backup.RootlessEngine
 import cc.huxiao.backup.core.BackupSelection
+import cc.huxiao.backup.core.SecureStore
+import cc.huxiao.backup.core.WebDavClient
+import cc.huxiao.backup.core.WebDavConfig
 import cc.huxiao.backup.core.ItemManifest
 import cc.huxiao.backup.restore.BackupPackage
 import cc.huxiao.backup.restore.RestoreManager
@@ -44,6 +47,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var includeContacts by mutableStateOf(true)
     var includeCallLog by mutableStateOf(true)
     var includeMedia by mutableStateOf(true)
+    var includeCalendar by mutableStateOf(true)
+    var includeSettings by mutableStateOf(true)
+    var includeLauncher by mutableStateOf(true)
+    var incremental by mutableStateOf(false)
+    var encryptEnabled by mutableStateOf(false)
+    var encryptPassword by mutableStateOf("")
     var mediaTreeUris by mutableStateOf<List<Uri>>(emptyList())
     var mediaTreeLabels by mutableStateOf<List<String>>(emptyList())
 
@@ -105,6 +114,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var cacheSizeText by mutableStateOf("")
     var cacheBusy by mutableStateOf(false)
 
+    // WebDAV（密码经 SecureStore 加密存本地，不明文落盘）
+    var webDavUrl by mutableStateOf(prefs.getString("webdav_url", "") ?: "")
+    var webDavUser by mutableStateOf(prefs.getString("webdav_user", "") ?: "")
+    var webDavPassword by mutableStateOf("")
+    var webDavAutoUpload by mutableStateOf(prefs.getBoolean("webdav_auto", false))
+    var webDavStatus by mutableStateOf("")
+    var webDavBusy by mutableStateOf(false)
+    var webDavFiles by mutableStateOf<List<WebDavClient.RemoteFile>>(emptyList())
+
+    // SAF 备份位置（null = Download/HuxiaoBackup）
+    var destTreeUri by mutableStateOf<Uri?>(
+        prefs.getString("dest_tree_uri", null)?.let { Uri.parse(it) })
+    var destLabel by mutableStateOf(prefs.getString("dest_label", "") ?: "")
+
+    // 加密包打开：等用户输密码的 Uri
+    var pendingDecryptUri by mutableStateOf<Uri?>(null)
+
     // 启动时清理上次残留的恢复解压/安装暂存/备份暂存（v1.2.2 真机残留 9GB）。
     // 只能在 init 时清：此时尚未打开任何备份包。打开备份包/开始备份前先 await 它，
     // 避免清理与解压竞态。授权回调里绝不能清——用户可能已打开备份包，
@@ -153,6 +179,88 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             Shizuku.addBinderDeadListener(binderDeadListener)
         }
         refreshShizuku()
+        webDavPassword = SecureStore.get(app, "webdav_password")
+    }
+
+    fun saveWebDav() {
+        prefs.edit().putString("webdav_url", webDavUrl.trim())
+            .putString("webdav_user", webDavUser.trim())
+            .putBoolean("webdav_auto", webDavAutoUpload).apply()
+        if (webDavPassword.isNotEmpty())
+            SecureStore.put(getApplication(), "webdav_password", webDavPassword)
+        else SecureStore.remove(getApplication(), "webdav_password")
+        webDavStatus = "已保存"
+    }
+
+    private fun webDavConfig(): WebDavConfig? {
+        if (webDavUrl.isBlank() || webDavUser.isBlank()) return null
+        return WebDavConfig(webDavUrl.trim(), webDavUser.trim(), webDavPassword)
+    }
+
+    fun testWebDav() {
+        if (webDavBusy) return
+        saveWebDav()
+        val cfg = webDavConfig()
+        if (cfg == null) { webDavStatus = "请先填 WebDAV 地址和账号"; return }
+        webDavBusy = true; webDavStatus = "正在连接…"
+        viewModelScope.launch {
+            webDavStatus = try {
+                withContext(Dispatchers.IO) {
+                    WebDavClient(cfg.url, cfg.user, cfg.password).test()
+                }
+            } catch (e: Exception) { "连接失败：${e.message}" }
+            webDavBusy = false
+        }
+    }
+
+    fun loadWebDavFiles() {
+        if (webDavBusy) return
+        val cfg = webDavConfig()
+        if (cfg == null) { webDavStatus = "请先在设置页填 WebDAV 地址和账号"; return }
+        webDavBusy = true; webDavStatus = "正在列 WebDAV 备份…"
+        viewModelScope.launch {
+            try {
+                webDavFiles = withContext(Dispatchers.IO) {
+                    WebDavClient(cfg.url, cfg.user, cfg.password).listBackups()
+                }
+                webDavStatus = if (webDavFiles.isEmpty()) "WebDAV 上没有备份包"
+                    else "WebDAV 上 ${webDavFiles.size} 个备份包"
+            } catch (e: Exception) {
+                webDavStatus = "列目录失败：${e.message}"
+            } finally { webDavBusy = false }
+        }
+    }
+
+    /** 从 WebDAV 下载备份包到缓存再打开（加密包走输密码流程） */
+    fun downloadWebDavAndOpen(remote: WebDavClient.RemoteFile) {
+        if (webDavBusy || restoreOpening || restoreBusy) return
+        val cfg = webDavConfig() ?: return
+        webDavBusy = true
+        viewModelScope.launch {
+            try {
+                val dest = File(getApplication<Application>().cacheDir,
+                    "webdav_download/" + remote.name)
+                dest.parentFile?.mkdirs()
+                withContext(Dispatchers.IO) {
+                    WebDavClient(cfg.url, cfg.user, cfg.password).download(remote, dest) { p ->
+                        viewModelScope.launch(Dispatchers.Main) {
+                            webDavStatus = "下载 ${remote.name}：$p%"
+                        }
+                    }
+                }
+                webDavStatus = "下载完成，正在打开…"
+                openRestorePackage(Uri.fromFile(dest))
+            } catch (e: Exception) {
+                webDavStatus = "下载失败：${e.message}"
+            } finally { webDavBusy = false }
+        }
+    }
+
+    fun setDestTree(uri: Uri?, label: String) {
+        destTreeUri = uri
+        destLabel = label
+        prefs.edit().putString("dest_tree_uri", uri?.toString())
+            .putString("dest_label", label).apply()
     }
 
     override fun onCleared() {
@@ -275,27 +383,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 打开备份包（解压整个 zip）：IO 线程执行，结果回填 ViewModel，切页不中断。 */
+    /** 打开备份包（解压整个 zip）：IO 线程执行，结果回填 ViewModel，切页不中断。
+     *  加密包先弹密码框（pendingDecryptUri），输完调 openRestorePackageWithPassword。 */
     fun openRestorePackage(uri: Uri) {
         if (restoreOpening || restoreBusy) return
-        restoreOpening = true
         viewModelScope.launch {
-            try {
+            val encrypted = withContext(Dispatchers.IO) {
+                RestoreManager.isEncryptedPackage(getApplication(), uri)
+            }
+            if (encrypted) { pendingDecryptUri = uri; return@launch }
+            doOpenRestorePackage(uri, null)
+        }
+    }
+
+    fun openRestorePackageWithPassword(password: String) {
+        val uri = pendingDecryptUri ?: return
+        pendingDecryptUri = null
+        if (restoreOpening || restoreBusy) return
+        viewModelScope.launch { doOpenRestorePackage(uri, password.toCharArray()) }
+    }
+
+    private suspend fun doOpenRestorePackage(uri: Uri, password: CharArray?) {
+        restoreOpening = true
+        try {
                 startupCleanup.await() // 等启动清理结束再解压，防竞态删文件
                 val opened = withContext(Dispatchers.IO) {
-                    RestoreManager.openPackage(getApplication(), uri)
+                    RestoreManager.openPackage(getApplication(), uri, password)
                 }
                 restorePkg = opened; restoreError = ""
                 restoreResults = emptyList(); restoreDetail = ""; apkInstallIdx = 0
-            } catch (e: Exception) {
-                restoreError = "打开备份包失败：${e.message}"; restorePkg = null
-            } finally { restoreOpening = false; refreshCacheSize() }
-        }
+        } catch (e: Exception) {
+            restoreError = "打开备份包失败：${e.message}"; restorePkg = null
+        } finally { restoreOpening = false; refreshCacheSize() }
     }
 
     fun loadRecentBackups() {
         viewModelScope.launch(Dispatchers.IO) {
-            recentBackups = queryRecentBackups(getApplication(), lastBackupName, lastBackupMillis)
+            val local = queryRecentBackups(getApplication(), lastBackupName, lastBackupMillis)
+            val saf = destTreeUri?.let { querySafBackups(getApplication(), it) } ?: emptyList()
+            recentBackups = (saf + local).distinctBy { it.name }
         }
     }
 
@@ -348,6 +474,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             appsExpanded = true
             backupDetail = "请至少勾选一个要备份的应用"; return
         }
+        if (encryptEnabled && encryptPassword.isEmpty()) {
+            backupDetail = "已开启加密，请先设置备份密码（忘记将无法恢复）"; return
+        }
+        if (webDavAutoUpload && webDavConfig() == null) {
+            backupDetail = "已开启 WebDAV 自动上传，请先在设置页填地址和账号"; return
+        }
         busy = true
         progressPercent = 0
         backupDone = false
@@ -356,7 +488,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val sel = BackupSelection(
             includeApk = includeApk, apkPkgs = selectedPkgs,
             includeContacts = includeContacts, includeCallLog = includeCallLog,
-            includeMedia = includeMedia, mediaTreeUris = mediaTreeUris)
+            includeMedia = includeMedia, mediaTreeUris = mediaTreeUris,
+            includeCalendar = includeCalendar, includeSettings = includeSettings,
+            includeLauncher = includeLauncher, incremental = incremental,
+            encryptPassword = if (encryptEnabled) encryptPassword.toCharArray() else null,
+            webDav = if (webDavAutoUpload) webDavConfig() else null,
+            destTreeUri = destTreeUri)
         backupJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 startupCleanup.await() // 等启动清理结束再写暂存，防竞态删文件
@@ -384,7 +521,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     .putString("last_backup_sha", lastBackupSha)
                     .putString("last_backup_result", lastBackupResult).apply()
                 backupItems = outcome.items
-                backupDetail = "备份完成：${outcome.zipName}（$sizeText）\nSHA-256: ${outcome.zipSha256}"
+                backupDetail = "备份完成：${outcome.zipName}（$sizeText）\nSHA-256: ${outcome.zipSha256}" +
+                    if (outcome.extraNote.isNotEmpty()) "\n" + outcome.extraNote else 
                 backupDone = true
                 loadRecentBackups()
             } catch (e: CancellationException) {
@@ -430,9 +568,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         out += block()
                     }
-                    step("恢复通讯录…", 0) { RestoreManager.restoreContacts(ctx, pkg) }
-                    step("恢复通话记录…", 33) { RestoreManager.restoreCallLog(ctx, pkg) }
-                    step("恢复媒体文件…", 66) { RestoreManager.restoreMedia(ctx, pkg) }
+                    val steps = listOf<Pair<String, () -> RestoreResult>>(
+                        "恢复通讯录…" to { RestoreManager.restoreContacts(ctx, pkg) },
+                        "恢复通话记录…" to { RestoreManager.restoreCallLog(ctx, pkg) },
+                        "恢复日历…" to { RestoreManager.restoreCalendar(ctx, pkg) },
+                        "恢复系统设置…" to { RestoreManager.restoreSettings(ctx, pkg) },
+                        "桌面清单…" to { RestoreManager.launcherSummary(pkg) },
+                        "恢复媒体文件…" to { RestoreManager.restoreMedia(ctx, pkg) },
+                    )
+                    steps.forEachIndexed { idx, (text, block) ->
+                        step(text, idx * 100 / steps.size) { block() }
+                    }
                     withContext(Dispatchers.Main) {
                         restoreProgressText = "恢复完成"
                         restorePercent = 100
@@ -465,7 +611,8 @@ private fun queryRecentBackups(ctx: Context, lastName: String = "", lastMillis: 
     ctx.contentResolver.query(base,
         arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
             MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.SIZE),
-        "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?", arrayOf("huxiao-backup-%.zip"),
+        "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? OR ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
+        arrayOf("huxiao-backup-%.zip", "huxiao-backup-%.zip.enc"),
         "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { c ->
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
         while (c.moveToNext()) {
@@ -477,4 +624,24 @@ private fun queryRecentBackups(ctx: Context, lastName: String = "", lastMillis: 
             android.text.format.Formatter.formatShortFileSize(ctx, c.getLong(3))) }
     }
     out
+}.getOrDefault(emptyList())
+
+
+/** SAF 备份位置里的备份包列表（USB/自选目录） */
+private fun querySafBackups(ctx: Context, treeUri: Uri): List<RecentBackup> = runCatching {
+    val dir = androidx.documentfile.provider.DocumentFile.fromTreeUri(ctx, treeUri)
+        ?: return emptyList()
+    val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+    dir.listFiles()
+        .filter { f ->
+            val n = f.name ?: ""
+            f.isFile && n.startsWith("huxiao-backup-") &&
+                (n.endsWith(".zip") || n.endsWith(".zip.enc"))
+        }
+        .sortedByDescending { it.name }
+        .map { f ->
+            RecentBackup(f.uri, f.name ?: "",
+                fmt.format(Date(f.lastModified())),
+                android.text.format.Formatter.formatShortFileSize(ctx, f.length()))
+        }
 }.getOrDefault(emptyList())

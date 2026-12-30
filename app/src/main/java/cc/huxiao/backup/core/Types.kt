@@ -40,7 +40,20 @@ data class BackupSelection(
     val includeCallLog: Boolean = false,
     val includeMedia: Boolean = false,
     val mediaTreeUris: List<android.net.Uri> = emptyList(),
+    val includeCalendar: Boolean = false,
+    val includeSettings: Boolean = false,
+    val includeLauncher: Boolean = false,
+    /** 增量：与上次备份 manifest SHA-256 相同的文件跳过打包，恢复时从基础包拼齐 */
+    val incremental: Boolean = false,
+    /** 加密密码（非空则 AES-256-GCM 加密整个 zip，.zip.enc）；只在内存，不落盘 */
+    val encryptPassword: CharArray? = null,
+    /** WebDAV 自动上传（null=不上传） */
+    val webDav: WebDavConfig? = null,
+    /** SAF 备份位置目录 Uri（null=Download/HuxiaoBackup） */
+    val destTreeUri: android.net.Uri? = null,
 )
+
+data class WebDavConfig(val url: String, val user: String, val password: String)
 
 enum class EngineMode(val label: String) { ROOTLESS("无 root"), SHIZUKU("Shizuku（未实现）"), ROOT("Root（未实现）") }
 
@@ -52,4 +65,7 @@ interface BackupEngine {
     suspend fun backupContacts(outDir: java.io.File): ItemManifest = ItemManifest("contacts", false, "当前引擎不支持", 0)
     suspend fun backupCallLog(outDir: java.io.File): ItemManifest = ItemManifest("calllog", false, "当前引擎不支持", 0)
     suspend fun backupMedia(outDir: java.io.File, sel: BackupSelection): ItemManifest = ItemManifest("media", false, "当前引擎不支持", 0)
+    suspend fun backupCalendar(outDir: java.io.File): ItemManifest = ItemManifest("calendar", false, "当前引擎不支持", 0)
+    suspend fun backupSettings(outDir: java.io.File): ItemManifest = ItemManifest("settings", false, "当前引擎不支持", 0)
+    suspend fun backupLauncher(outDir: java.io.File): ItemManifest = ItemManifest("launcher", false, "当前引擎不支持", 0)
 }

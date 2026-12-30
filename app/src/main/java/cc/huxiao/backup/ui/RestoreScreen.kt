@@ -59,11 +59,61 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
             }
         }
         OutlinedButton(onClick = {
-            zipLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+            zipLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
         }, enabled = !opening && !vm.restoreBusy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
             Icon(Icons.Filled.FolderOpen, null)
             Spacer(Modifier.width(8.dp))
-            Text("从文件选择 .zip")
+            Text("从文件选择 .zip / .zip.enc")
+        }
+        if (vm.pendingDecryptUri != null) {
+            var pwd by remember { mutableStateOf("") }
+            AlertDialog(onDismissRequest = { vm.pendingDecryptUri = null },
+                title = { Text("加密备份包") },
+                text = {
+                    Column {
+                        Text("输入备份时设置的密码解密。")
+                        OutlinedTextField(pwd, { pwd = it }, singleLine = true,
+                            placeholder = { Text("备份密码") },
+                            visualTransformation =
+                                androidx.compose.ui.text.input.PasswordVisualTransformation())
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { vm.openRestorePackageWithPassword(pwd) },
+                        enabled = pwd.isNotEmpty()) { Text("解密打开") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { vm.pendingDecryptUri = null }) { Text("取消") }
+                })
+        }
+        // WebDAV 恢复：列出远程备份包，下载后打开
+        Column(Modifier.fillMaxWidth().glass().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconTile(Icons.Filled.Cloud, Primary)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text("从 WebDAV 恢复", style = MaterialTheme.typography.titleMedium)
+                    Text("地址/账号在设置页配置", color = TextSub,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                OutlinedButton(onClick = { vm.loadWebDavFiles() },
+                    enabled = !vm.webDavBusy && !opening && !vm.restoreBusy) {
+                    Text(if (vm.webDavBusy) "处理中…" else "列出备份")
+                }
+            }
+            if (vm.webDavStatus.isNotEmpty())
+                Text(vm.webDavStatus, style = MaterialTheme.typography.bodySmall, color = TextSub)
+            vm.webDavFiles.forEach { f ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(f.name, style = MaterialTheme.typography.bodySmall)
+                        Text(android.text.format.Formatter.formatShortFileSize(ctx, f.size),
+                            color = TextSub, style = MaterialTheme.typography.bodySmall)
+                    }
+                    GradientPill("下载恢复", { vm.downloadWebDavAndOpen(f) },
+                        enabled = !vm.webDavBusy && !opening && !vm.restoreBusy)
+                }
+            }
         }
         if (opening) {
             Text("正在打开备份包…", color = TextSub, style = MaterialTheme.typography.bodyMedium)
@@ -158,7 +208,7 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
             }
 
             // 一键分项恢复（后台线程执行，见 MainViewModel.startRestore）
-            GradientButton(if (vm.restoreBusy) "恢复中…" else "恢复通讯录 / 通话记录 / 媒体",
+            GradientButton(if (vm.restoreBusy) "恢复中…" else "恢复通讯录 / 通话 / 日历 / 设置 / 媒体",
                 Icons.Filled.Restore, { vm.startRestore(p) }, enabled = !vm.restoreBusy && !opening)
             if (vm.restoreBusy) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -172,6 +222,35 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                     modifier = Modifier.fillMaxWidth())
             }
 
+            // 桌面清单（手动对照，不自动恢复布局/小部件）
+            val launcherItem = p.items.firstOrNull { it.type == "launcher" }
+            if (launcherItem != null && launcherItem.ok) {
+                var showLauncher by remember { mutableStateOf(false) }
+                TextButton(onClick = { showLauncher = !showLauncher }) {
+                    Text(if (showLauncher) "收起桌面清单" else "查看桌面清单（手动对照摆放）")
+                }
+                if (showLauncher) {
+                    val text = remember(p) {
+                        runCatching {
+                            val o = org.json.JSONObject(
+                                java.io.File(p.dir, "launcher.json").readText())
+                            val sb = StringBuilder()
+                            sb.append("默认桌面：").append(o.optString("default_launcher")).append("\n")
+                            sb.append(o.optString("layout_note")).append("\n")
+                            val note = o.optString("shortcut_note")
+                            if (note.isNotEmpty()) sb.append(note).append("\n")
+                            val apps = o.optJSONArray("apps")
+                            if (apps != null) for (i in 0 until apps.length()) {
+                                val a = apps.getJSONObject(i)
+                                sb.append("• ").append(a.optString("label"))
+                                    .append("（").append(a.optString("package")).append("）\n")
+                            }
+                            sb.toString()
+                        }.getOrDefault("桌面清单读取失败")
+                    }
+                    Text(text, style = MaterialTheme.typography.bodySmall, color = TextSub)
+                }
+            }
             vm.restoreResults.forEach { r ->
                 val mark = if (r.ok) "✅" else "❌"
                 Text("$mark ${labelOf(r.type)}：${r.detail}", style = MaterialTheme.typography.bodySmall)

@@ -49,6 +49,7 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
                 Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS,
                 Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG,
                 Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO,
+                Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR,
                 Manifest.permission.READ_EXTERNAL_STORAGE))
         }
     }
@@ -119,6 +120,31 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
                     }
                     CheckRow("通讯录（vCard）", Icons.Filled.Person, Primary, vm.includeContacts) { vm.includeContacts = it }
                     CheckRow("通话记录（JSON）", Icons.Filled.Phone, Success, vm.includeCallLog) { vm.includeCallLog = it }
+                    CheckRow("日历（JSON）", Icons.Filled.CalendarMonth, Secondary, vm.includeCalendar) { vm.includeCalendar = it }
+                    CheckRow("系统设置（铃声/亮度等）", Icons.Filled.Settings, Primary, vm.includeSettings) { vm.includeSettings = it }
+                    CheckRow("桌面清单（手动对照）", Icons.Filled.Apps, Cyan, vm.includeLauncher) { vm.includeLauncher = it }
+                }
+            }
+            item {
+                Column(Modifier.fillMaxWidth().glass().padding(8.dp)) {
+                    Text("备份方式", Modifier.padding(8.dp), style = MaterialTheme.typography.titleMedium)
+                    CheckRow("增量备份（跳过未变文件）", Icons.Filled.History, Secondary, vm.incremental) { vm.incremental = it }
+                    if (vm.incremental) Text("与上次备份相同的文件不重复打包，恢复时从基础包拼齐，基础包请勿删除；仍需读取文件算哈希，省包体积不省时间。加密时自动全量。",
+                        Modifier.padding(start = 16.dp, end = 16.dp), color = TextSub,
+                        style = MaterialTheme.typography.bodySmall)
+                    CheckRow("加密备份包（AES-256）", Icons.Filled.Lock, Primary, vm.encryptEnabled) { vm.encryptEnabled = it }
+                    if (vm.encryptEnabled) {
+                        OutlinedTextField(vm.encryptPassword, { vm.encryptPassword = it },
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            placeholder = { Text("设置备份密码") }, singleLine = true,
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                        Text("恢复时需输此密码，忘记将无法恢复，密码不保存。",
+                            Modifier.padding(start = 16.dp, end = 16.dp), color = TextSub,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (vm.webDavAutoUpload) Text("备份完成自动上传 WebDAV（设置页配置）",
+                        Modifier.padding(start = 16.dp, end = 16.dp), color = TextSub,
+                        style = MaterialTheme.typography.bodySmall)
                 }
             }
             item {
@@ -174,6 +200,11 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
             if (vm.includeMedia) add("照片/文件")
             if (vm.includeContacts) add("通讯录")
             if (vm.includeCallLog) add("通话记录")
+            if (vm.includeCalendar) add("日历")
+            if (vm.includeSettings) add("系统设置")
+            if (vm.includeLauncher) add("桌面清单")
+            if (vm.incremental && !vm.encryptEnabled) add("增量")
+            if (vm.encryptEnabled) add("加密")
             add("应用 ${vm.selectedPkgs.size} 个")
         }.joinToString(" · ")
         if (vm.busy) {
@@ -245,7 +276,8 @@ private fun StatusCard(vm: MainViewModel) {
 
 internal fun labelOf(type: String): String = when (type) {
     "apk" -> "应用"; "contacts" -> "通讯录"; "calllog" -> "通话记录"
-    "media" -> "照片/文件"; else -> type
+    "media" -> "照片/文件"; "calendar" -> "日历"; "settings" -> "系统设置"
+    "launcher" -> "桌面清单"; else -> type
 }
 
 @Composable
