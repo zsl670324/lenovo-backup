@@ -50,7 +50,10 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
                 Manifest.permission.READ_CALL_LOG, Manifest.permission.WRITE_CALL_LOG,
                 Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO,
                 Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR,
-                Manifest.permission.READ_EXTERNAL_STORAGE))
+                Manifest.permission.READ_EXTERNAL_STORAGE) +
+                // 备份前台服务进度通知（Android 13+）
+                if (android.os.Build.VERSION.SDK_INT >= 33)
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS) else emptyArray())
         }
     }
 

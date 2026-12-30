@@ -99,6 +99,8 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
         SettingCard {
             UpdateRow(vm)
             Divider()
+            CrashLogRow(vm)
+            Divider()
             Row(Modifier.fillMaxWidth().clickable { showHelp = true }
                 .padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -151,8 +153,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.4.3"
-        } catch (e: Exception) { "1.4.3" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.4.4"
+        } catch (e: Exception) { "1.4.4" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
@@ -163,6 +165,40 @@ private fun UpdateRow(vm: MainViewModel) {
         if (vm.updateStatus.isNotEmpty())
             Text(vm.updateStatus, Modifier.padding(start = 52.dp, top = 4.dp),
                 style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/** 崩溃日志：闪退/备份失败堆栈，查看后可复制发给开发者定位 */
+@Composable
+private fun CrashLogRow(vm: MainViewModel) {
+    var show by rememberSaveable { mutableStateOf(false) }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    LaunchedEffect(Unit) { vm.refreshCrashLog() }
+    SettingRow(Icons.Filled.BugReport, Cyan, "崩溃日志",
+        if (vm.crashLogText.isEmpty()) "无记录" else "有记录，点查看可复制") {
+        OutlinedButton(onClick = { vm.refreshCrashLog(); show = true }) { Text("查看") }
+    }
+    if (show) {
+        AlertDialog(onDismissRequest = { show = false },
+            title = { Text("崩溃日志") },
+            text = {
+                Text(vm.crashLogText.ifEmpty { "无记录" },
+                    Modifier.heightIn(max = 400.dp)
+                        .verticalScroll(rememberScrollState()),
+                    style = MaterialTheme.typography.bodySmall)
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(vm.crashLogText))
+                }, enabled = vm.crashLogText.isNotEmpty()) { Text("复制") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { vm.clearCrashLog() },
+                        enabled = vm.crashLogText.isNotEmpty()) { Text("清除") }
+                    TextButton(onClick = { show = false }) { Text("关闭") }
+                }
+            })
     }
 }
 
