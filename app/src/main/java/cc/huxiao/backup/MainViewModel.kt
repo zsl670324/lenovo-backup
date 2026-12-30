@@ -22,7 +22,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import rikka.shizuku.Shizuku
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -103,14 +105,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var cacheSizeText by mutableStateOf("")
     var cacheBusy by mutableStateOf(false)
 
+    // 启动时清理上次残留的恢复解压/安装暂存/备份暂存（v1.2.2 真机残留 9GB）。
+    // 只能在 init 时清：此时尚未打开任何备份包。打开备份包/开始备份前先 await 它，
+    // 避免清理与解压竞态。授权回调里绝不能清——用户可能已打开备份包，
+    // 清掉解压目录会让静默安装报「APK 文件不存在」（v1.3.1 修复）。
+    private lateinit var startupCleanup: Deferred<Unit>
+
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
         refreshShizuku()
-        // 启动清理上次残留的恢复解压/安装暂存/备份暂存（v1.2.2 真机残留 9GB），
-        // 只清临时目录，不动下载目录备份包
-        viewModelScope.launch(Dispatchers.IO) {
-            RestoreManager.clearCache(getApplication())
-            refreshCacheSize()
-        }
+        refreshCacheSize()
     }
 
     fun refreshCacheSize() {
@@ -141,6 +144,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val binderDeadListener = Shizuku.OnBinderDeadListener { refreshShizuku() }
 
     init {
+        startupCleanup = viewModelScope.async(Dispatchers.IO) {
+            RestoreManager.clearCache(getApplication())
+        }
         runCatching {
             Shizuku.addRequestPermissionResultListener(permissionListener)
             Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
@@ -275,6 +281,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         restoreOpening = true
         viewModelScope.launch {
             try {
+                startupCleanup.await() // 等启动清理结束再解压，防竞态删文件
                 val opened = withContext(Dispatchers.IO) {
                     RestoreManager.openPackage(getApplication(), uri)
                 }
@@ -352,6 +359,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             includeMedia = includeMedia, mediaTreeUris = mediaTreeUris)
         backupJob = viewModelScope.launch(Dispatchers.IO) {
             try {
+                startupCleanup.await() // 等启动清理结束再写暂存，防竞态删文件
                 val engine = RootlessEngine(getApplication())
                 val outcome = BackupManager.runBackup(getApplication(), engine, sel) { text, percent ->
                     viewModelScope.launch(Dispatchers.Main) {

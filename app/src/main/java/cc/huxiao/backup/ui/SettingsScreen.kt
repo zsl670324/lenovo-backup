@@ -49,7 +49,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
         GroupTitle("安装与权限")
         Column(Modifier.fillMaxWidth().glass().padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Bolt, null, Modifier.size(32.dp), tint = Primary)
+                IconTile(Icons.Filled.Bolt, Primary)
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text("Shizuku 静默安装", style = MaterialTheme.typography.titleMedium)
                     Text(ShizukuInstaller.statusText(vm.shizukuState), color = TextSub,
@@ -69,7 +69,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
                 "安装指定主用户，不装成分身；此前已装成分身的应用请手动卸载分身后重新一键安装。",
                 color = TextSub, style = MaterialTheme.typography.bodySmall)
         }
-        Fold("权限用途", "仅用于备份与恢复", Icons.Filled.Folder, Primary,
+        Fold("权限用途", "仅用于备份与恢复", Icons.Filled.Folder, Cyan,
             "• 通讯录：导出与恢复联系人\n• 通话记录：导出与恢复通话历史\n" +
             "• 照片/视频：读取媒体库以备份\n• 安装未知应用：恢复时逐个安装 APK")
 
@@ -103,7 +103,7 @@ private fun Fold(title: String, sub: String, icon: ImageVector, tint: Color, bod
     Column(Modifier.fillMaxWidth().glass()
         .clickable(onClickLabel = if (open) "收起" else "展开") { open = !open }.padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, Modifier.size(32.dp), tint = tint)
+            IconTile(icon, tint)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
                 Text(sub, color = TextSub, style = MaterialTheme.typography.bodySmall)
@@ -119,8 +119,8 @@ private fun UpdateSection(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.3.0"
-        } catch (e: Exception) { "1.3.0" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.3.1"
+        } catch (e: Exception) { "1.3.1" }
     }
     Column(Modifier.fillMaxWidth().glass().padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {

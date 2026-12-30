@@ -16,15 +16,18 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import cc.huxiao.backup.MainViewModel
+import cc.huxiao.backup.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -86,11 +89,18 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
     Column(modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         PageHeader("备份")
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(132.dp))
+                    Text("重要数据 · 随手备份", color = TextSub,
+                        style = MaterialTheme.typography.bodyMedium)
+                }
+            }
             item { StatusCard(vm) }
             item {
                 Column(Modifier.fillMaxWidth().glass().padding(8.dp)) {
                     Text("数据备份", Modifier.padding(8.dp), style = MaterialTheme.typography.titleMedium)
-                    CheckRow("照片 / 文件", Icons.Filled.Folder, vm.includeMedia) { vm.includeMedia = it }
+                    CheckRow("照片 / 文件", Icons.Filled.Folder, Secondary, vm.includeMedia) { vm.includeMedia = it }
                     if (vm.includeMedia && vm.mediaTreeLabels.isEmpty()) {
                         Text("未选择目录", Modifier.padding(start = 16.dp),
                             color = MaterialTheme.colorScheme.error,
@@ -107,8 +117,8 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
                             }) { Text("移除") }
                         }
                     }
-                    CheckRow("通讯录（vCard）", Icons.Filled.Person, vm.includeContacts) { vm.includeContacts = it }
-                    CheckRow("通话记录（JSON）", Icons.Filled.Phone, vm.includeCallLog) { vm.includeCallLog = it }
+                    CheckRow("通讯录（vCard）", Icons.Filled.Person, Primary, vm.includeContacts) { vm.includeContacts = it }
+                    CheckRow("通话记录（JSON）", Icons.Filled.Phone, Success, vm.includeCallLog) { vm.includeCallLog = it }
                 }
             }
             item {
@@ -178,7 +188,7 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
         } else {
             Text(summary, color = TextSub, style = MaterialTheme.typography.bodySmall)
-            GradientButton("开始备份", Icons.Filled.PlayArrow, {
+            GradientButton("立即备份", Icons.Filled.CloudUpload, {
                 if (vm.includeMedia && vm.mediaTreeUris.isEmpty()) showMediaWarn = true
                 else vm.startBackup()
             }, Modifier.padding(bottom = 8.dp))
@@ -239,12 +249,12 @@ internal fun labelOf(type: String): String = when (type) {
 }
 
 @Composable
-private fun CheckRow(label: String, icon: ImageVector, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun CheckRow(label: String, icon: ImageVector, tint: Color, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
         .toggleable(checked, role = Role.Checkbox, onValueChange = onChange).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Checkbox(checked, null)
-        Icon(icon, null, Modifier.padding(horizontal = 12.dp), tint = Primary)
+        IconTile(icon, tint, Modifier.padding(horizontal = 12.dp))
         Text(label)
     }
 }

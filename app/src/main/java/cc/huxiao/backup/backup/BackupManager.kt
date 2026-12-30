@@ -97,7 +97,7 @@ object BackupManager {
 
         val manifest = JSONObject()
             .put("app", "虎啸备份")
-            .put("app_version", "1.3.0")
+            .put("app_version", "1.3.1")
             .put("backup_mode", engine.mode.name)
             .put("created_at", ts)
             .put("device", JSONObject()

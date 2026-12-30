@@ -18,6 +18,7 @@ import cc.huxiao.backup.MainViewModel
 import cc.huxiao.backup.restore.RestoreManager
 import cc.huxiao.backup.shizuku.ShizukuInstaller
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
     val ctx = LocalContext.current
@@ -46,20 +47,20 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                 Row(Modifier.fillMaxWidth().glass()
                     .clickable(enabled = !opening && !vm.restoreBusy, onClickLabel = "恢复此备份") { vm.openRestorePackage(b.uri) }
                     .padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Filled.History, null, tint = Primary)
+                    IconTile(Icons.Filled.History, Primary)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         Text(b.time)
                         Text(b.name, color = TextSub, style = MaterialTheme.typography.bodySmall)
                         Text(b.size, color = TextSub, style = MaterialTheme.typography.bodySmall)
                     }
-                    Button(onClick = { vm.openRestorePackage(b.uri) },
-                        enabled = !opening && !vm.restoreBusy) { Text("恢复") }
+                    GradientPill("恢复", { vm.openRestorePackage(b.uri) },
+                        enabled = !opening && !vm.restoreBusy)
                 }
             }
         }
         OutlinedButton(onClick = {
             zipLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
-        }, enabled = !opening && !vm.restoreBusy, modifier = Modifier.fillMaxWidth()) {
+        }, enabled = !opening && !vm.restoreBusy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
             Icon(Icons.Filled.FolderOpen, null)
             Spacer(Modifier.width(8.dp))
             Text("从文件选择 .zip")
@@ -72,6 +73,8 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
         if (vm.restoreDetail.isNotEmpty()) Text("❌ ${vm.restoreDetail}", color = MaterialTheme.colorScheme.error)
 
         pkg?.let { p ->
+            Column(Modifier.fillMaxWidth().glass(24).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val device = p.manifest.optJSONObject("device")
             Text("设备：${device?.optString("manufacturer") ?: "?"} ${device?.optString("model") ?: "?"} · " +
                 "Android ${device?.optString("android_version") ?: "?"} · 备份于 ${p.manifest.optString("created_at")}")
@@ -92,7 +95,7 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                 // Shizuku 静默批量安装（未就绪时降级为下方逐个安装）
                 Text(ShizukuInstaller.statusText(vm.shizukuState),
                     style = MaterialTheme.typography.bodySmall, color = TextSub)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = { vm.startShizukuInstall(p) },
                         enabled = vm.shizukuState == ShizukuInstaller.State.READY &&
                             !vm.installBusy && !opening) {
@@ -130,7 +133,7 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                     Text("❌ $f", color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = {
                         if (vm.apkInstallIdx < n) {
                             val e = mains[vm.apkInstallIdx]
@@ -155,9 +158,8 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
             }
 
             // 一键分项恢复（后台线程执行，见 MainViewModel.startRestore）
-            Button(onClick = { vm.startRestore(p) }, enabled = !vm.restoreBusy && !opening) {
-                Text(if (vm.restoreBusy) "恢复中…" else "恢复通讯录 / 通话记录 / 媒体")
-            }
+            GradientButton(if (vm.restoreBusy) "恢复中…" else "恢复通讯录 / 通话记录 / 媒体",
+                Icons.Filled.Restore, { vm.startRestore(p) }, enabled = !vm.restoreBusy && !opening)
             if (vm.restoreBusy) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("${vm.restorePercent}%", style = MaterialTheme.typography.headlineMedium,
@@ -173,6 +175,7 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
             vm.restoreResults.forEach { r ->
                 val mark = if (r.ok) "✅" else "❌"
                 Text("$mark ${labelOf(r.type)}：${r.detail}", style = MaterialTheme.typography.bodySmall)
+            }
             }
         }
 
