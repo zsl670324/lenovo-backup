@@ -5,7 +5,6 @@ import java.io.FileInputStream
 import java.io.IOException
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 
 object ZipUtil {
@@ -51,16 +50,41 @@ object ZipUtil {
         dest.outputStream().use { zipDirTo(srcDir, it) }
     }
 
-    fun unzip(zip: File, destDir: File) {
+    /**
+     * 解压本地 zip（ZipFile 随机访问，可预知总大小算真实进度）。
+     * onFile(条目名, 已解压字节, 总字节) 每条目开始及大文件分块时回调；
+     * isCancelled 返回 true 抛 CancellationException（真取消检查点）。
+     */
+    fun unzip(zip: File, destDir: File,
+              onFile: ((name: String, doneBytes: Long, totalBytes: Long) -> Unit)? = null,
+              isCancelled: (() -> Boolean)? = null) {
         destDir.mkdirs()
-        ZipInputStream(zip.inputStream().buffered()).use { zis ->
-            while (true) {
-                val e = zis.nextEntry ?: break
+        java.util.zip.ZipFile(zip).use { zf ->
+            val entries = zf.entries().toList()
+            val totalBytes = entries.sumOf { if (it.isDirectory) 0L else maxOf(it.size, 0L) }
+            var doneBytes = 0L
+            val buf = ByteArray(262144)
+            for (e in entries) {
+                if (isCancelled?.invoke() == true)
+                    throw kotlinx.coroutines.CancellationException("恢复已取消")
                 val out = File(destDir, e.name.canonicalize())
                 if (!out.path.startsWith(destDir.path)) continue  // 防 Zip 路径穿越
-                if (e.isDirectory) out.mkdirs()
-                else { out.parentFile?.mkdirs(); out.outputStream().buffered().use { zis.copyTo(it, 65536) } }
-                zis.closeEntry()
+                if (e.isDirectory) { out.mkdirs(); continue }
+                onFile?.invoke(e.name, doneBytes, totalBytes)
+                out.parentFile?.mkdirs()
+                zf.getInputStream(e).use { ins ->
+                    out.outputStream().buffered(262144).use { os ->
+                        while (true) {
+                            if (isCancelled?.invoke() == true)
+                                throw kotlinx.coroutines.CancellationException("恢复已取消")
+                            val n = ins.read(buf)
+                            if (n < 0) break
+                            os.write(buf, 0, n)
+                            doneBytes += n
+                        }
+                    }
+                }
+                onFile?.invoke(e.name, doneBytes, totalBytes)
             }
         }
     }

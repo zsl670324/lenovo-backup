@@ -32,6 +32,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -99,6 +100,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var apkInstallIdx by mutableStateOf(0)
     var recentBackups by mutableStateOf<List<RecentBackup>>(emptyList())
     var restoreShowAll by mutableStateOf(false)
+    // 恢复三段任务（打开包/静默安装/分项恢复）的 Job，通知取消按钮真取消
+    private var openJob: Job? = null
+    private var installJob: Job? = null
+    private var restoreJob: Job? = null
+    private var downloadJob: Job? = null
+    var openPercent by mutableStateOf(0)
+    var openText by mutableStateOf("")
+
+    /** 恢复前台服务保活（复用 BackupService）：切后台/息屏不被回收，通知带取消 */
+    private fun startRestoreService(text: String) {
+        BackupService.onCancel = { cancelRestore() }
+        BackupService.start(getApplication(), title = "恢复备份",
+            text = text, cancelLabel = "取消恢复")
+    }
+
+    private fun updateRestoreService(text: String, percent: Int) =
+        BackupService.update(getApplication(), text, percent,
+            title = "恢复备份", cancelLabel = "取消恢复")
+
+    /** 取消当前恢复任务（打开包/安装/分项恢复任一在跑的） */
+    fun cancelRestore() {
+        openJob?.cancel(); installJob?.cancel(); restoreJob?.cancel(); downloadJob?.cancel()
+    }
 
     // 说明页更新检查状态同样放 ViewModel，切页不丢
     var updateStatus by mutableStateOf("")
@@ -273,23 +297,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (webDavBusy || restoreOpening || restoreBusy) return
         val cfg = webDavConfig() ?: return
         webDavBusy = true
-        viewModelScope.launch {
+        startRestoreService("正在从 WebDAV 下载备份包…")
+        var handedOff = false
+        downloadJob = viewModelScope.launch {
             try {
                 val dest = File(getApplication<Application>().cacheDir,
                     "webdav_download/" + remote.name)
                 dest.parentFile?.mkdirs()
                 withContext(Dispatchers.IO) {
-                    WebDavClient(cfg.url, cfg.user, cfg.password).download(remote, dest) { p ->
+                    WebDavClient(cfg.url, cfg.user, cfg.password).download(remote, dest,
+                        isCancelled = { downloadJob?.isActive == false }) { p ->
                         viewModelScope.launch(Dispatchers.Main) {
                             webDavStatus = "下载 ${remote.name}：$p%"
                         }
+                        updateRestoreService("下载 ${remote.name}…", p)
                     }
                 }
                 webDavStatus = "下载完成，正在打开…"
+                handedOff = true // 前台服务交接给打开包流程，不在此停
                 openRestorePackage(Uri.fromFile(dest))
+            } catch (e: CancellationException) {
+                webDavStatus = "下载已取消"
             } catch (e: Exception) {
                 webDavStatus = "下载失败：${e.message}"
-            } finally { webDavBusy = false }
+                BackupService.showResult(getApplication(), "恢复备份",
+                    webDavStatus)
+            } finally {
+                if (!handedOff) BackupService.stop(getApplication())
+                webDavBusy = false
+            }
         }
     }
 
@@ -347,23 +383,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (smbBusy || restoreOpening || restoreBusy) return
         val cfg = smbConfig() ?: return
         smbBusy = true
-        viewModelScope.launch {
+        startRestoreService("正在从 SMB 下载备份包…")
+        var handedOff = false
+        downloadJob = viewModelScope.launch {
             try {
                 val dest = File(getApplication<Application>().cacheDir,
                     "smb_download/" + remote.name)
                 dest.parentFile?.mkdirs()
                 withContext(Dispatchers.IO) {
-                    SmbClient(cfg).download(remote, dest) { p ->
+                    SmbClient(cfg).download(remote, dest,
+                        isCancelled = { downloadJob?.isActive == false }) { p ->
                         viewModelScope.launch(Dispatchers.Main) {
                             smbStatus = "下载 ${remote.name}：$p%"
                         }
+                        updateRestoreService("下载 ${remote.name}…", p)
                     }
                 }
                 smbStatus = "下载完成，正在打开…"
+                handedOff = true // 前台服务交接给打开包流程，不在此停
                 openRestorePackage(Uri.fromFile(dest))
+            } catch (e: CancellationException) {
+                smbStatus = "下载已取消"
             } catch (e: Exception) {
                 smbStatus = "下载失败：${e.message}"
-            } finally { smbBusy = false }
+                BackupService.showResult(getApplication(), "恢复备份",
+                    smbStatus)
+            } finally {
+                if (!handedOff) BackupService.stop(getApplication())
+                smbBusy = false
+            }
         }
     }
 
@@ -410,7 +458,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * IO 线程逐包执行，进度/失败清单回填 ViewModel。retryOnly=true 时只重试上次失败的包。
      */
     fun startShizukuInstall(pkg: BackupPackage, retryOnly: Boolean = false) {
-        if (installBusy) return
+        if (installBusy || busy) return
         refreshShizuku()
         if (shizukuState != ShizukuInstaller.State.READY) {
             installSummary = ShizukuInstaller.statusText(shizukuState)
@@ -434,7 +482,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         installPercent = 0
         installFailures = emptyList()
         installSummary = ""
-        viewModelScope.launch {
+        startRestoreService("正在静默安装应用…")
+        installJob = viewModelScope.launch {
             val ctx = getApplication<Application>()
             var okCount = 0
             val failures = mutableListOf<String>()
@@ -451,9 +500,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val (binder, connection) = bound
                 conn = connection
                 targets.forEachIndexed { idx, (pkgName, files) ->
+                    if (!isActive) throw CancellationException("恢复已取消")
                     val label = files.first().first
                     installText = "正在安装 $label（${idx + 1}/${targets.size}）…"
                     installPercent = idx * 100 / targets.size
+                    updateRestoreService(installText, installPercent)
                     val result = withContext(Dispatchers.IO) {
                         val existing = files.map { it.second }.filter { it.exists() }
                         if (existing.isEmpty()) {
@@ -472,8 +523,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 installText = "安装完成"
                 installSummary = "成功 $okCount 个，失败 ${failures.size} 个（共 ${targets.size} 个）"
+                BackupService.showResult(getApplication(), "恢复备份",
+                    "应用安装完成：$installSummary")
+            } catch (e: CancellationException) {
+                installSummary = "静默安装已取消（已装 $okCount 个，未装的下次可重试）"
+                BackupService.showResult(getApplication(), "恢复备份", installSummary)
             } catch (e: Exception) {
                 installSummary = "静默安装中断：${e.message}"
+                BackupService.showResult(getApplication(), "恢复备份", installSummary)
             } finally {
                 failedPkgs = newFailed
                 installFailures = failures
@@ -489,7 +546,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 refreshCacheSize()
                 conn?.let { ShizukuInstaller.unbind(ctx, it) }
+                BackupService.stop(getApplication())
                 installBusy = false
+                installJob = null
             }
         }
     }
@@ -497,8 +556,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** 打开备份包（解压整个 zip）：IO 线程执行，结果回填 ViewModel，切页不中断。
      *  加密包先弹密码框（pendingDecryptUri），输完调 openRestorePackageWithPassword。 */
     fun openRestorePackage(uri: Uri) {
-        if (restoreOpening || restoreBusy) return
-        viewModelScope.launch {
+        if (restoreOpening || restoreBusy || busy) return
+        openJob = viewModelScope.launch {
             val encrypted = withContext(Dispatchers.IO) {
                 RestoreManager.isEncryptedPackage(getApplication(), uri)
             }
@@ -510,22 +569,41 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun openRestorePackageWithPassword(password: String) {
         val uri = pendingDecryptUri ?: return
         pendingDecryptUri = null
-        if (restoreOpening || restoreBusy) return
-        viewModelScope.launch { doOpenRestorePackage(uri, password.toCharArray()) }
+        if (restoreOpening || restoreBusy || busy) return
+        openJob = viewModelScope.launch { doOpenRestorePackage(uri, password.toCharArray()) }
     }
 
     private suspend fun doOpenRestorePackage(uri: Uri, password: CharArray?) {
         restoreOpening = true
+        openPercent = 0; openText = "正在打开备份包…"
+        startRestoreService(openText)
+        val job = openJob
         try {
                 startupCleanup.await() // 等启动清理结束再解压，防竞态删文件
                 val opened = withContext(Dispatchers.IO) {
-                    RestoreManager.openPackage(getApplication(), uri, password)
+                    RestoreManager.openPackage(getApplication(), uri, password,
+                        onProgress = { text, percent ->
+                            viewModelScope.launch(Dispatchers.Main) {
+                                openText = text; openPercent = percent
+                            }
+                            updateRestoreService(text, percent)
+                        },
+                        isCancelled = { job?.isActive == false })
                 }
                 restorePkg = opened; restoreError = ""
                 restoreResults = emptyList(); restoreDetail = ""; apkInstallIdx = 0
+                BackupService.showResult(getApplication(), "恢复备份",
+                    "备份包已打开，可开始恢复")
+        } catch (e: CancellationException) {
+            restoreError = "已取消打开备份包"; restorePkg = null
         } catch (e: Exception) {
             restoreError = "打开备份包失败：${e.message}"; restorePkg = null
-        } finally { restoreOpening = false; refreshCacheSize() }
+            BackupService.showResult(getApplication(), "恢复备份", restoreError)
+        } finally {
+            BackupService.stop(getApplication())
+            restoreOpening = false; openText = ""; openPercent = 0
+            openJob = null; refreshCacheSize()
+        }
     }
 
     fun loadRecentBackups() {
@@ -581,6 +659,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun startBackup() {
         if (busy) return
+        if (restoreBusy || restoreOpening || installBusy) {
+            backupDetail = "恢复进行中，请等恢复完成或取消后再备份"; return
+        }
         if (includeApk && selectedPkgs.isEmpty()) {
             appsExpanded = true
             backupDetail = "请至少勾选一个要备份的应用"; return
@@ -643,6 +724,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 backupDetail = "备份完成：${outcome.zipName}（$sizeText）\nSHA-256: ${outcome.zipSha256}" +
                     if (outcome.extraNote.isNotEmpty()) "\n" + outcome.extraNote else 
                 backupDone = true
+                BackupService.showResult(getApplication(), "一键备份",
+                    "备份完成：${outcome.zipName}（$sizeText）")
                 loadRecentBackups()
             } catch (e: CancellationException) {
                 lastBackupResult = "已取消"
@@ -677,22 +760,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 恢复通讯录/通话记录/媒体：全部在 IO 线程执行，避免主线程 ANR。busy 时直接返回防重复点击。 */
     fun startRestore(pkg: BackupPackage) {
-        if (restoreBusy) return
+        if (restoreBusy || busy) return
         restoreBusy = true
         restorePercent = 0
         restoreProgressText = "准备恢复…"
         restoreResults = emptyList()
         restoreDetail = ""
-        viewModelScope.launch {
+        startRestoreService(restoreProgressText)
+        restoreJob = viewModelScope.launch {
             try {
                 val ctx = getApplication<Application>()
                 val results = withContext(Dispatchers.IO) {
                     val out = mutableListOf<RestoreResult>()
                     suspend fun step(text: String, percent: Int, block: () -> RestoreResult) {
+                        if (restoreJob?.isActive == false)
+                            throw CancellationException("恢复已取消")
                         withContext(Dispatchers.Main) {
                             restoreProgressText = text
                             restorePercent = percent
                         }
+                        updateRestoreService(text, percent)
                         out += block()
                     }
                     val steps = listOf<Pair<String, () -> RestoreResult>>(
@@ -701,7 +788,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         "恢复日历…" to { RestoreManager.restoreCalendar(ctx, pkg) },
                         "恢复系统设置…" to { RestoreManager.restoreSettings(ctx, pkg) },
                         "桌面清单…" to { RestoreManager.launcherSummary(pkg) },
-                        "恢复媒体文件…" to { RestoreManager.restoreMedia(ctx, pkg) },
+                        "恢复媒体文件…" to {
+                            RestoreManager.restoreMedia(ctx, pkg,
+                                onProgress = { name, done, total ->
+                                    val pct = if (total > 0)
+                                        83 + done * 17 / total else 83
+                                    viewModelScope.launch(Dispatchers.Main) {
+                                        restoreProgressText = "恢复媒体 $name（${done + 1}/$total）…"
+                                        restorePercent = pct
+                                    }
+                                    updateRestoreService("恢复媒体 $name…", pct)
+                                },
+                                isCancelled = { restoreJob?.isActive == false })
+                        },
                     )
                     steps.forEachIndexed { idx, (text, block) ->
                         step(text, idx * 100 / steps.size) { block() }
@@ -713,19 +812,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     out
                 }
                 restoreResults = results
+                BackupService.showResult(getApplication(), "恢复备份",
+                    if (results.all { it.ok }) "恢复完成" else "恢复完成（部分失败，详情见恢复页）")
                 // 三项都成功才删解压的媒体/数据文件；有失败保留供重试
                 if (results.isNotEmpty() && results.all { it.ok }) {
                     withContext(Dispatchers.IO) { RestoreManager.clearRestoredData(pkg) }
                 }
                 refreshCacheSize()
+            } catch (e: CancellationException) {
+                restoreDetail = "恢复已取消（已恢复的部分保留，可重新恢复）"
+                BackupService.showResult(getApplication(), "恢复备份", restoreDetail)
             } catch (e: OutOfMemoryError) {
                 restoreDetail = "恢复失败：内存不足（备份包过大）"
+                BackupService.showResult(getApplication(), "恢复备份", restoreDetail)
             } catch (e: Exception) {
                 restoreDetail = "恢复失败：${e.message}"
+                BackupService.showResult(getApplication(), "恢复备份", restoreDetail)
             } finally {
+                BackupService.stop(getApplication())
                 restoreBusy = false
                 restoreProgressText = ""
                 restorePercent = 0
+                restoreJob = null
             }
         }
     }

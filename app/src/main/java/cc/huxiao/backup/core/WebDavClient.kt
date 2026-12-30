@@ -28,7 +28,7 @@ class WebDavClient(baseUrl: String, private val user: String, private val passwo
         conn.connectTimeout = 20_000
         conn.readTimeout = 60_000
         conn.setRequestProperty("Authorization", authHeader())
-        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.4.4")
+        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.4.5")
         return conn
     }
 
@@ -110,6 +110,8 @@ class WebDavClient(baseUrl: String, private val user: String, private val passwo
             conn.outputStream.use { out: OutputStream ->
                 val buf = ByteArray(65536)
                 while (true) {
+                    if (isCancelled?.invoke() == true)
+                        throw kotlinx.coroutines.CancellationException("恢复已取消")
                     val n = ins.read(buf)
                     if (n < 0) break
                     out.write(buf, 0, n)
@@ -125,7 +127,8 @@ class WebDavClient(baseUrl: String, private val user: String, private val passwo
     }
 
     /** 下载远程文件到本地（GET，带进度） */
-    fun download(remote: RemoteFile, dest: File, onProgress: (Int) -> Unit = {}) {
+    fun download(remote: RemoteFile, dest: File, onProgress: (Int) -> Unit = {},
+                 isCancelled: (() -> Boolean)? = null) {
         val url = if (remote.href.startsWith("http")) remote.href
             else base + encodePath(remote.name)
         val conn = open(url, "GET")
@@ -141,6 +144,8 @@ class WebDavClient(baseUrl: String, private val user: String, private val passwo
             dest.outputStream().buffered().use { out ->
                 val buf = ByteArray(65536)
                 while (true) {
+                    if (isCancelled?.invoke() == true)
+                        throw kotlinx.coroutines.CancellationException("恢复已取消")
                     val n = ins.read(buf)
                     if (n < 0) break
                     out.write(buf, 0, n)

@@ -39,26 +39,71 @@ object RestoreManager {
      * 加密包（.zip.enc）须传 password，密码错误抛 IllegalStateException。
      * 增量包的 skipped 条目从基础包（Download/HuxiaoBackup 或 SAF 备份位置）拼回。
      */
-    fun openPackage(ctx: Context, zipUri: Uri, password: CharArray? = null): BackupPackage {
+    fun openPackage(ctx: Context, zipUri: Uri, password: CharArray? = null,
+                    onProgress: ((text: String, percent: Int) -> Unit)? = null,
+                    isCancelled: (() -> Boolean)? = null): BackupPackage {
+        fun checkCancelled() {
+            if (isCancelled?.invoke() == true)
+                throw kotlinx.coroutines.CancellationException("恢复已取消")
+        }
         // 打开新包前清理上次恢复残留；restore 目录在恢复后保留（APK 逐个安装要用），下次开包时清
         val dir = File(ctx.cacheDir, "restore").apply { deleteRecursively(); mkdirs() }
         val tmpZip = File(ctx.cacheDir, "restore_in.zip")
         val tmpEnc = File(ctx.cacheDir, "restore_in.zip.enc")
         try {
-            ctx.contentResolver.openInputStream(zipUri)?.use { HashUtil.copyAndHash(it, tmpEnc) }
-                ?: throw IllegalStateException("无法读取所选文件")
-            if (CryptoUtil.isEncrypted(tmpEnc)) {
+            // 阶段占比：读取 0-25%，解密 25-55%（未加密跳过），解压至 100%
+            onProgress?.invoke("正在读取备份包…", 0)
+            val totalSize = runCatching {
+                ctx.contentResolver.query(zipUri,
+                    arrayOf(android.provider.OpenableColumns.SIZE), null, null, null)
+                    ?.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L } ?: 0L
+            }.getOrDefault(0L)
+            ctx.contentResolver.openInputStream(zipUri)?.use { ins ->
+                tmpEnc.outputStream().buffered(262144).use { os ->
+                    val buf = ByteArray(262144); var done = 0L
+                    while (true) {
+                        checkCancelled()
+                        val n = ins.read(buf); if (n < 0) break
+                        os.write(buf, 0, n); done += n
+                        if (totalSize > 0)
+                            onProgress?.invoke("正在读取备份包…",
+                                (done * 25 / totalSize).toInt().coerceIn(0, 25))
+                    }
+                }
+            } ?: throw IllegalStateException("无法读取所选文件")
+            val encrypted = CryptoUtil.isEncrypted(tmpEnc)
+            if (encrypted) {
                 if (password == null || password.isEmpty())
                     throw IllegalStateException("这是加密备份包，需要输入密码")
+                onProgress?.invoke("正在解密备份包…", 25)
                 try {
-                    CryptoUtil.decryptFile(tmpEnc, tmpZip, password)
+                    CryptoUtil.decryptFile(tmpEnc, tmpZip, password,
+                        onProgress = { done, total ->
+                            if (total > 0) onProgress?.invoke("正在解密备份包…",
+                                25 + (done * 30 / total).toInt().coerceIn(0, 30))
+                        }, isCancelled = isCancelled)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     throw IllegalStateException("解密失败：密码错误或文件损坏")
                 }
             } else {
                 tmpEnc.copyTo(tmpZip, overwrite = true)
             }
-            ZipUtil.unzip(tmpZip, dir)
+            val unzipBase = if (encrypted) 55 else 25
+            onProgress?.invoke("正在解压备份包…", unzipBase)
+            ZipUtil.unzip(tmpZip, dir,
+                onFile = { name, done, total ->
+                    val pct = if (total > 0)
+                        unzipBase + (done * (100 - unzipBase) / total).toInt()
+                    else unzipBase
+                    onProgress?.invoke("正在解压 ${name.substringAfterLast('/')}…",
+                        pct.coerceIn(unzipBase, 100))
+                }, isCancelled = isCancelled)
+            checkCancelled()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            dir.deleteRecursively() // 取消不留半截解压目录
+            throw e
         } finally {
             tmpZip.delete() // 成功/异常都删临时 zip
             tmpEnc.delete()
@@ -387,8 +432,10 @@ object RestoreManager {
             item.detail + "；请对照清单手动摆放桌面图标与小部件")
     }
 
-    /** 媒体写回 Download/HuxiaoBackup-restore/ */
-    fun restoreMedia(ctx: Context, pkg: BackupPackage): RestoreResult {
+    /** 媒体写回原位置。onProgress(文件名, 已处理数, 总数)；取消抛 CancellationException */
+    fun restoreMedia(ctx: Context, pkg: BackupPackage,
+                     onProgress: ((name: String, done: Int, total: Int) -> Unit)? = null,
+                     isCancelled: (() -> Boolean)? = null): RestoreResult {
         val mediaItem = pkg.items.firstOrNull { it.type == "media" } ?: return RestoreResult("media", false, "备份包中没有媒体数据")
         return try {
             var added = 0; var failed = 0; var skipped = 0
@@ -415,6 +462,8 @@ object RestoreManager {
             }
             val entries = mediaItem.entries
             for (i in 0 until entries.length()) {
+                if (isCancelled?.invoke() == true)
+                    throw kotlinx.coroutines.CancellationException("恢复已取消")
                 val e = entries.getJSONObject(i)
                 val entryPath = e.getString("path")
                 val src = File(pkg.dir, entryPath)
@@ -430,6 +479,7 @@ object RestoreManager {
                     entryPath.startsWith("videos/") -> "Movies/"
                     else -> "Download/"
                 }
+                onProgress?.invoke(originName, i, entries.length())
                 val dupKey = "$originName|${src.length()}"
                 val pathKey = "${relPath.trimEnd('/')}/$originName|${src.length()}"
                 if (pathKey in existing) {
@@ -456,13 +506,26 @@ object RestoreManager {
                 try {
                     val uri = ctx.contentResolver.insert(collection, values)
                     if (uri != null) {
-                        ctx.contentResolver.openOutputStream(uri)?.use { out -> src.inputStream().use { inp -> inp.copyTo(out) } }
+                        ctx.contentResolver.openOutputStream(uri)?.use { out ->
+                            src.inputStream().buffered(262144).use { inp ->
+                                val buf = ByteArray(262144)
+                                while (true) {
+                                    if (isCancelled?.invoke() == true)
+                                        throw kotlinx.coroutines.CancellationException("恢复已取消")
+                                    val n = inp.read(buf); if (n < 0) break
+                                    out.write(buf, 0, n)
+                                }
+                            }
+                        }
                         added++; existing += dupKey; existing += pathKey
                     } else failed++
+                } catch (ex: kotlinx.coroutines.CancellationException) { throw ex
                 } catch (ex: Exception) { failed++ }
             }
             RestoreResult("media", added > 0 || failed == 0,
                 "写回原位置 $added 个，跳过重复 $skipped 个，失败 $failed 个")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             RestoreResult("media", false, "媒体恢复失败: ${e.message}")
         }

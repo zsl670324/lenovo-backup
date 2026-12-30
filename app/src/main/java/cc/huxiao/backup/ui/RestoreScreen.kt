@@ -33,6 +33,14 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
 
     LaunchedEffect(vm.busy) { vm.loadRecentBackups(); vm.refreshShizuku(); vm.refreshCacheSize() }
 
+    // 恢复前台服务进度通知权限（Android 13+）；备份页已申请过则直接通过
+    val notifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            notifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
+
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         PageHeader("恢复")
@@ -145,8 +153,16 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
             }
         }
         if (opening) {
-            Text("正在打开备份包…", color = TextSub, style = MaterialTheme.typography.bodyMedium)
-            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("${vm.openPercent}%", style = MaterialTheme.typography.headlineMedium,
+                    color = Primary)
+                Spacer(Modifier.width(12.dp))
+                Text(vm.openText.ifEmpty { "正在打开备份包…" }, color = TextSub,
+                    style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                OutlinedButton(onClick = { vm.cancelRestore() }) { Text("取消") }
+            }
+            LinearProgressIndicator(progress = vm.openPercent / 100f,
+                modifier = Modifier.fillMaxWidth())
         }
         if (error.isNotEmpty()) Text("❌ $error", color = MaterialTheme.colorScheme.error)
         if (vm.restoreDetail.isNotEmpty()) Text("❌ ${vm.restoreDetail}", color = MaterialTheme.colorScheme.error)
@@ -201,7 +217,9 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                             color = Primary)
                         Spacer(Modifier.width(12.dp))
                         Text(vm.installText, color = TextSub,
-                            style = MaterialTheme.typography.bodyMedium)
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f))
+                        OutlinedButton(onClick = { vm.cancelRestore() }) { Text("取消") }
                     }
                     LinearProgressIndicator(progress = vm.installPercent / 100f,
                         modifier = Modifier.fillMaxWidth())
@@ -245,7 +263,9 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                         color = Primary)
                     Spacer(Modifier.width(12.dp))
                     Text(vm.restoreProgressText, color = TextSub,
-                        style = MaterialTheme.typography.bodyMedium)
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = { vm.cancelRestore() }) { Text("取消") }
                 }
                 LinearProgressIndicator(progress = vm.restorePercent / 100f,
                     modifier = Modifier.fillMaxWidth())

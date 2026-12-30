@@ -141,19 +141,26 @@ object CryptoUtil {
         }
     }
 
-    /** 密码错误抛 AEADBadTagException。兼容 v1/v2。 */
-    fun decryptFile(src: File, dest: File, password: CharArray) {
+    /** 密码错误抛 AEADBadTagException。兼容 v1/v2。
+     *  onProgress(doneBytes,totalBytes) 按已读密文字节回调；
+     *  isCancelled 返回 true 时抛 CancellationException（真取消检查点）。 */
+    fun decryptFile(src: File, dest: File, password: CharArray,
+                    onProgress: ((doneBytes: Long, totalBytes: Long) -> Unit)? = null,
+                    isCancelled: (() -> Boolean)? = null) {
         src.inputStream().buffered().use { ins ->
             val magic = ByteArray(MAGIC_V1.size)
             require(ins.readNBytesCompat(magic) == magic.size && isMagic(magic)) {
                 "不是加密备份包"
             }
-            if (magic.contentEquals(MAGIC_V2)) decryptV2(ins, dest, password)
-            else decryptV1(ins, dest, password)
+            val total = src.length()
+            if (magic.contentEquals(MAGIC_V2)) decryptV2(ins, dest, password, total, onProgress, isCancelled)
+            else decryptV1(ins, dest, password, total, onProgress, isCancelled)
         }
     }
 
-    private fun decryptV2(ins: InputStream, dest: File, password: CharArray) {
+    private fun decryptV2(ins: InputStream, dest: File, password: CharArray, total: Long = 0,
+                          onProgress: ((Long, Long) -> Unit)? = null,
+                          isCancelled: (() -> Boolean)? = null) {
         val salt = ByteArray(SALT_LEN); val baseIv = ByteArray(IV_LEN)
         require(ins.readNBytesCompat(salt) == SALT_LEN &&
             ins.readNBytesCompat(baseIv) == IV_LEN) { "加密备份包文件损坏" }
@@ -162,7 +169,10 @@ object CryptoUtil {
         val key = deriveKey(password, salt)
         dest.outputStream().buffered().use { out ->
             var index = 0L
+            var done = 0L
             while (true) {
+                if (isCancelled?.invoke() == true)
+                    throw kotlinx.coroutines.CancellationException("恢复已取消")
                 val lenBytes = ByteArray(4)
                 val got = ins.readNBytesCompat(lenBytes)
                 if (got == 0) break
@@ -175,11 +185,15 @@ object CryptoUtil {
                 cipher.init(Cipher.DECRYPT_MODE, key,
                     GCMParameterSpec(128, chunkIv(baseIv, index++)))
                 out.write(cipher.doFinal(ct)) // tag 失败抛 AEADBadTagException
+                done += len + 4
+                onProgress?.invoke(done, total)
             }
         }
     }
 
-    private fun decryptV1(ins: InputStream, dest: File, password: CharArray) {
+    private fun decryptV1(ins: InputStream, dest: File, password: CharArray, total: Long = 0,
+                          onProgress: ((Long, Long) -> Unit)? = null,
+                          isCancelled: (() -> Boolean)? = null) {
         val salt = ByteArray(SALT_LEN); val iv = ByteArray(IV_LEN)
         require(ins.readNBytesCompat(salt) == SALT_LEN &&
             ins.readNBytesCompat(iv) == IV_LEN) { "加密备份包文件损坏" }
@@ -187,10 +201,15 @@ object CryptoUtil {
         cipher.init(Cipher.DECRYPT_MODE, deriveKey(password, salt), GCMParameterSpec(128, iv))
         dest.outputStream().buffered().use { out ->
             val buf = ByteArray(65536)
+            var done = 0L
             while (true) {
+                if (isCancelled?.invoke() == true)
+                    throw kotlinx.coroutines.CancellationException("恢复已取消")
                 val n = ins.read(buf)
                 if (n < 0) break
                 cipher.update(buf, 0, n)?.let { out.write(it) }
+                done += n
+                onProgress?.invoke(done, total)
             }
             cipher.doFinal()?.let { out.write(it) }
         }
