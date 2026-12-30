@@ -75,6 +75,7 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
         }
         if (vm.pendingDecryptUri != null) {
             var pwd by remember { mutableStateOf("") }
+            var showPwd by remember { mutableStateOf(false) }
             AlertDialog(onDismissRequest = { vm.pendingDecryptUri = null },
                 title = { Text("加密备份包") },
                 text = {
@@ -82,8 +83,16 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                         Text("输入备份时设置的密码解密。")
                         OutlinedTextField(pwd, { pwd = it }, singleLine = true,
                             placeholder = { Text("备份密码") },
-                            visualTransformation =
-                                androidx.compose.ui.text.input.PasswordVisualTransformation())
+                            visualTransformation = if (showPwd)
+                                androidx.compose.ui.text.input.VisualTransformation.None
+                                else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showPwd = !showPwd }) {
+                                    Icon(if (showPwd) Icons.Filled.VisibilityOff
+                                        else Icons.Filled.Visibility,
+                                        if (showPwd) "隐藏密码" else "显示密码")
+                                }
+                            })
                     }
                 },
                 confirmButton = {

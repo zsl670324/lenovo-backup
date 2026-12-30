@@ -137,16 +137,43 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
                         style = MaterialTheme.typography.bodySmall)
                     CheckRow("加密备份包（AES-256）", Icons.Filled.Lock, Primary, vm.encryptEnabled) { vm.encryptEnabled = it }
                     if (vm.encryptEnabled) {
+                        var showPwd by remember { mutableStateOf(false) }
+                        val pwdVisual = if (showPwd)
+                            androidx.compose.ui.text.input.VisualTransformation.None
+                            else androidx.compose.ui.text.input.PasswordVisualTransformation()
+                        val eyeToggle: @Composable () -> Unit = {
+                            IconButton(onClick = { showPwd = !showPwd }) {
+                                Icon(if (showPwd) Icons.Filled.VisibilityOff
+                                    else Icons.Filled.Visibility,
+                                    if (showPwd) "隐藏密码" else "显示密码")
+                            }
+                        }
                         OutlinedTextField(vm.encryptPassword, { vm.encryptPassword = it },
                             Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                             placeholder = { Text("设置备份密码") }, singleLine = true,
-                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                            visualTransformation = pwdVisual, trailingIcon = eyeToggle)
+                        OutlinedTextField(vm.encryptPasswordConfirm,
+                            { vm.encryptPasswordConfirm = it },
+                            Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                            placeholder = { Text("再次输入备份密码确认") }, singleLine = true,
+                            visualTransformation = pwdVisual, trailingIcon = eyeToggle,
+                            isError = vm.encryptPasswordConfirm.isNotEmpty() &&
+                                vm.encryptPassword != vm.encryptPasswordConfirm)
+                        if (vm.encryptPasswordConfirm.isNotEmpty() &&
+                            vm.encryptPassword != vm.encryptPasswordConfirm)
+                            Text("两次输入不一致，请核对后重新输入（点眼睛可显示明文核对）。",
+                                Modifier.padding(start = 16.dp, end = 16.dp),
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall)
                         Text("恢复时需输此密码，忘记将无法恢复，密码不保存。",
                             Modifier.padding(start = 16.dp, end = 16.dp), color = TextSub,
                             style = MaterialTheme.typography.bodySmall)
                     }
                     CheckRow("应用数据（allowBackup，Shizuku）", Icons.Filled.Storage, Cyan, vm.includeAppData) { vm.includeAppData = it }
-                    if (vm.includeAppData) Text("仅对已选且开启 allowBackup 的应用尝试导出数据（bu backup+外部数据），大厂应用基本不支持、会列明跳过；需 Shizuku 就绪。聊天记录/登录状态仍无法备份。",
+                    if (vm.includeAppData) Text("仅对已选且开启 allowBackup 的应用尝试导出数据（bu backup+外部数据），大厂应用基本不支持、会列明跳过；需 Shizuku 就绪。聊天记录/登录状态仍无法备份。备份时每个可备份应用都会弹出系统「完全备份」窗口，逐个输入设置页预设的应用数据密码（同一个）并点「备份我的数据」。" +
+                        if (vm.appDataPassword.isEmpty())
+                            "尚未预设密码：请先到设置页「应用数据备份密码」设置并二次确认，否则弹窗时容易输错。"
+                        else "已预设密码，弹窗时输预设的那个即可。",
                         Modifier.padding(start = 16.dp, end = 16.dp), color = TextSub,
                         style = MaterialTheme.typography.bodySmall)
                     if (vm.webDavAutoUpload) Text("备份完成自动上传 WebDAV（设置页配置）",

@@ -62,6 +62,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var includeAppData by mutableStateOf(false)
     var encryptEnabled by mutableStateOf(false)
     var encryptPassword by mutableStateOf("")
+    var encryptPasswordConfirm by mutableStateOf("")
+    // 应用数据（allowBackup）系统弹窗密码预设：KeyStore 加密存，备份时逐个应用弹窗输同一个
+    var appDataPassword by mutableStateOf("")
+    var appDataPasswordConfirm by mutableStateOf("")
+    var appDataPasswordStatus by mutableStateOf("")
     var mediaTreeUris by mutableStateOf<List<Uri>>(emptyList())
     var mediaTreeLabels by mutableStateOf<List<String>>(emptyList())
 
@@ -265,7 +270,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         smbPassword = SecureStore.get(app, "smb_password")
         s3AccessKey = SecureStore.get(app, "s3_access_key")
         s3SecretKey = SecureStore.get(app, "s3_secret_key")
+        appDataPassword = SecureStore.get(app, "appdata_password")
+        appDataPasswordConfirm = appDataPassword
         taskHistory = TaskLog.list(app)
+    }
+
+    /** 保存应用数据弹窗密码预设（二次确认一致才存；清空则删除） */
+    fun saveAppDataPassword() {
+        if (appDataPassword != appDataPasswordConfirm) {
+            appDataPasswordStatus = "两次输入不一致，未保存，请重新输入确认"
+            return
+        }
+        if (appDataPassword.isNotEmpty())
+            SecureStore.put(getApplication(), "appdata_password", appDataPassword)
+        else SecureStore.remove(getApplication(), "appdata_password")
+        appDataPasswordStatus = if (appDataPassword.isEmpty()) "已清除预设密码"
+            else "已保存。备份应用数据时，每个应用弹出的系统「完全备份」窗口都输入这个密码"
     }
 
     fun saveWebDav() {
@@ -809,6 +829,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         if (encryptEnabled && encryptPassword.isEmpty()) {
             backupDetail = "已开启加密，请先设置备份密码（忘记将无法恢复）"; return
+        }
+        if (encryptEnabled && encryptPassword != encryptPasswordConfirm) {
+            backupDetail = "加密密码两次输入不一致，请重新输入确认后再备份"; return
         }
         if (webDavAutoUpload && webDavConfig() == null) {
             backupDetail = "已开启 WebDAV 自动上传，请先在设置页填地址和账号"; return
