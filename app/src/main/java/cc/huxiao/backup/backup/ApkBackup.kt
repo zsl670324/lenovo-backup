@@ -13,6 +13,7 @@ data class InstalledApp(
     val pkg: String, val label: String, val versionName: String,
     val versionCode: Long, val icon: Drawable?, val sourceDirs: List<String>,
     val isSystem: Boolean = false,
+    val allowBackup: Boolean = false,
 )
 
 object ApkBackup {
@@ -33,6 +34,7 @@ object ApkBackup {
                 icon = ai.loadIcon(pm),
                 sourceDirs = listOfNotNull(ai.sourceDir) + (ai.splitSourceDirs?.toList() ?: emptyList()),
                 isSystem = ai.flags and ApplicationInfo.FLAG_SYSTEM != 0,
+                allowBackup = ai.flags and ApplicationInfo.FLAG_ALLOW_BACKUP != 0,
             )
         }
         return out.sortedWith(compareBy({ it.isSystem }, { it.label }))

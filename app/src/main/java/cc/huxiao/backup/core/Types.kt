@@ -51,6 +51,10 @@ data class BackupSelection(
     val webDav: WebDavConfig? = null,
     /** SMB 自动上传（null=不上传；与 WebDAV 可同开，依次上传） */
     val smb: SmbConfigData? = null,
+    /** S3 兼容存储自动上传（null=不上传；可与 WebDAV/SMB 同开，依次上传） */
+    val s3: S3ConfigData? = null,
+    /** allowBackup 应用数据尝试备份（Shizuku 档，默认关；大厂应用基本不支持） */
+    val includeAppData: Boolean = false,
     /** SAF 备份位置目录 Uri（null=Download/HuxiaoBackup） */
     val destTreeUri: android.net.Uri? = null,
 )

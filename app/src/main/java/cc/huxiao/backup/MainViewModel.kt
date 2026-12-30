@@ -17,7 +17,11 @@ import cc.huxiao.backup.core.CrashLog
 import cc.huxiao.backup.core.SecureStore
 import cc.huxiao.backup.core.WebDavClient
 import cc.huxiao.backup.core.SmbClient
+import cc.huxiao.backup.core.S3Client
+import cc.huxiao.backup.core.S3ConfigData
 import cc.huxiao.backup.core.SmbConfigData
+import cc.huxiao.backup.core.TaskLog
+import cc.huxiao.backup.core.TransferState
 import cc.huxiao.backup.core.WebDavConfig
 import cc.huxiao.backup.core.ItemManifest
 import cc.huxiao.backup.restore.BackupPackage
@@ -55,6 +59,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var includeSettings by mutableStateOf(true)
     var includeLauncher by mutableStateOf(true)
     var incremental by mutableStateOf(false)
+    var includeAppData by mutableStateOf(false)
     var encryptEnabled by mutableStateOf(false)
     var encryptPassword by mutableStateOf("")
     var mediaTreeUris by mutableStateOf<List<Uri>>(emptyList())
@@ -162,6 +167,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var smbBusy by mutableStateOf(false)
     var smbFiles by mutableStateOf<List<SmbClient.RemoteFile>>(emptyList())
 
+    // S3 兼容存储（阿里 OSS/腾讯 COS/七牛/MinIO；密钥经 SecureStore 加密存）
+    var s3Endpoint by mutableStateOf(prefs.getString("s3_endpoint", "") ?: "")
+    var s3Region by mutableStateOf(prefs.getString("s3_region", "") ?: "")
+    var s3Bucket by mutableStateOf(prefs.getString("s3_bucket", "") ?: "")
+    var s3Prefix by mutableStateOf(prefs.getString("s3_prefix", "") ?: "")
+    var s3AccessKey by mutableStateOf("")
+    var s3SecretKey by mutableStateOf("")
+    var s3AutoUpload by mutableStateOf(prefs.getBoolean("s3_auto", false))
+    var s3Status by mutableStateOf("")
+    var s3Busy by mutableStateOf(false)
+    var s3Files by mutableStateOf<List<S3Client.RemoteFile>>(emptyList())
+
+    // 任务记录（备份/恢复历史，设置页查看）
+    var taskHistory by mutableStateOf<List<TaskLog.Entry>>(emptyList())
+    // 恢复向导：打开包后的权限缺失提示
+    var restoreHints by mutableStateOf<List<String>>(emptyList())
+
     // SAF 备份位置（null = Download/HuxiaoBackup）
     var destTreeUri by mutableStateOf<Uri?>(
         prefs.getString("dest_tree_uri", null)?.let { Uri.parse(it) })
@@ -241,6 +263,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         refreshShizuku()
         webDavPassword = SecureStore.get(app, "webdav_password")
         smbPassword = SecureStore.get(app, "smb_password")
+        s3AccessKey = SecureStore.get(app, "s3_access_key")
+        s3SecretKey = SecureStore.get(app, "s3_secret_key")
+        taskHistory = TaskLog.list(app)
     }
 
     fun saveWebDav() {
@@ -302,11 +327,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         downloadJob = viewModelScope.launch {
             try {
                 val dest = File(getApplication<Application>().cacheDir,
-                    "webdav_download/" + remote.name)
+                    "webdav_download/" + remote.name + ".part")
                 dest.parentFile?.mkdirs()
                 withContext(Dispatchers.IO) {
                     WebDavClient(cfg.url, cfg.user, cfg.password).download(remote, dest,
-                        isCancelled = { downloadJob?.isActive == false }) { p ->
+                        isCancelled = { downloadJob?.isActive == false },
+                        resumeFile = TransferState.fileFor(
+                            File(getApplication<Application>().filesDir, "transfer"),
+                            "webdav-down-" + remote.name)) { p ->
                         viewModelScope.launch(Dispatchers.Main) {
                             webDavStatus = "下载 ${remote.name}：$p%"
                         }
@@ -314,8 +342,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 webDavStatus = "下载完成，正在打开…"
+                val finalDest = File(dest.parentFile, remote.name)
+                dest.renameTo(finalDest)
                 handedOff = true // 前台服务交接给打开包流程，不在此停
-                openRestorePackage(Uri.fromFile(dest))
+                openRestorePackage(Uri.fromFile(finalDest))
             } catch (e: CancellationException) {
                 webDavStatus = "下载已取消"
             } catch (e: Exception) {
@@ -388,11 +418,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         downloadJob = viewModelScope.launch {
             try {
                 val dest = File(getApplication<Application>().cacheDir,
-                    "smb_download/" + remote.name)
+                    "smb_download/" + remote.name + ".part")
                 dest.parentFile?.mkdirs()
                 withContext(Dispatchers.IO) {
                     SmbClient(cfg).download(remote, dest,
-                        isCancelled = { downloadJob?.isActive == false }) { p ->
+                        isCancelled = { downloadJob?.isActive == false },
+                        resumeFile = TransferState.fileFor(
+                            File(getApplication<Application>().filesDir, "transfer"),
+                            "smb-down-" + remote.name)) { p ->
                         viewModelScope.launch(Dispatchers.Main) {
                             smbStatus = "下载 ${remote.name}：$p%"
                         }
@@ -400,8 +433,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
                 smbStatus = "下载完成，正在打开…"
+                val finalDest = File(dest.parentFile, remote.name)
+                dest.renameTo(finalDest)
                 handedOff = true // 前台服务交接给打开包流程，不在此停
-                openRestorePackage(Uri.fromFile(dest))
+                openRestorePackage(Uri.fromFile(finalDest))
             } catch (e: CancellationException) {
                 smbStatus = "下载已取消"
             } catch (e: Exception) {
@@ -413,6 +448,111 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 smbBusy = false
             }
         }
+    }
+
+    fun saveS3() {
+        prefs.edit().putString("s3_endpoint", s3Endpoint.trim())
+            .putString("s3_region", s3Region.trim())
+            .putString("s3_bucket", s3Bucket.trim())
+            .putString("s3_prefix", s3Prefix.trim())
+            .putBoolean("s3_auto", s3AutoUpload).apply()
+        if (s3AccessKey.isNotEmpty())
+            SecureStore.put(getApplication(), "s3_access_key", s3AccessKey)
+        else SecureStore.remove(getApplication(), "s3_access_key")
+        if (s3SecretKey.isNotEmpty())
+            SecureStore.put(getApplication(), "s3_secret_key", s3SecretKey)
+        else SecureStore.remove(getApplication(), "s3_secret_key")
+        s3Status = "已保存"
+    }
+
+    private fun s3Config(): S3ConfigData? {
+        if (s3Endpoint.isBlank() || s3Region.isBlank() || s3Bucket.isBlank() ||
+            s3AccessKey.isBlank() || s3SecretKey.isBlank()) return null
+        return S3ConfigData(s3Endpoint.trim(), s3Region.trim(), s3Bucket.trim(),
+            s3AccessKey.trim(), s3SecretKey.trim(), s3Prefix.trim())
+    }
+
+    fun testS3() {
+        if (s3Busy) return
+        saveS3()
+        val cfg = s3Config()
+        if (cfg == null) { s3Status = "请先填 Endpoint、Region、Bucket 和密钥"; return }
+        s3Busy = true; s3Status = "正在连接…"
+        viewModelScope.launch {
+            s3Status = try {
+                withContext(Dispatchers.IO) { S3Client(cfg).test() }
+            } catch (e: Exception) { "连接失败：${e.message}" }
+            s3Busy = false
+        }
+    }
+
+    fun loadS3Files() {
+        if (s3Busy) return
+        val cfg = s3Config()
+        if (cfg == null) { s3Status = "请先在设置页填 S3 配置"; return }
+        s3Busy = true; s3Status = "正在列 S3 备份…"
+        viewModelScope.launch {
+            try {
+                s3Files = withContext(Dispatchers.IO) { S3Client(cfg).listBackups() }
+                s3Status = if (s3Files.isEmpty()) "S3 上没有备份包"
+                    else "S3 上 ${s3Files.size} 个备份包"
+            } catch (e: Exception) {
+                s3Status = "列目录失败：${e.message}"
+            } finally { s3Busy = false }
+        }
+    }
+
+    /** 从 S3 下载备份包（Range 断点续传）到缓存再打开 */
+    fun downloadS3AndOpen(remote: S3Client.RemoteFile) {
+        if (s3Busy || restoreOpening || restoreBusy) return
+        val cfg = s3Config() ?: return
+        s3Busy = true
+        startRestoreService("正在从 S3 下载备份包…")
+        var handedOff = false
+        downloadJob = viewModelScope.launch {
+            try {
+                val dest = File(getApplication<Application>().cacheDir,
+                    "s3_download/" + remote.name + ".part")
+                dest.parentFile?.mkdirs()
+                withContext(Dispatchers.IO) {
+                    S3Client(cfg).download(remote, dest,
+                        isCancelled = { downloadJob?.isActive == false },
+                        resumeFile = TransferState.fileFor(
+                            File(getApplication<Application>().filesDir, "transfer"),
+                            "s3-down-" + remote.name)) { p ->
+                        viewModelScope.launch(Dispatchers.Main) {
+                            s3Status = "下载 ${remote.name}：$p%"
+                        }
+                        updateRestoreService("下载 ${remote.name}…", p)
+                    }
+                }
+                s3Status = "下载完成，正在打开…"
+                val finalDest = File(dest.parentFile, remote.name)
+                dest.renameTo(finalDest)
+                handedOff = true
+                openRestorePackage(Uri.fromFile(finalDest))
+            } catch (e: CancellationException) {
+                s3Status = "下载已取消（断点已保留，下次续传）"
+            } catch (e: Exception) {
+                s3Status = "下载失败：${e.message}"
+                BackupService.showResult(getApplication(), "恢复备份", s3Status)
+            } finally {
+                if (!handedOff) BackupService.stop(getApplication())
+                s3Busy = false
+            }
+        }
+    }
+
+    fun refreshTaskHistory() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val list = TaskLog.list(getApplication())
+            withContext(Dispatchers.Main) { taskHistory = list }
+        }
+    }
+
+    fun clearTaskHistory() {
+        TaskLog.clear(getApplication())
+        taskHistory = emptyList()
     }
 
     fun setDestTree(uri: Uri?, label: String) {
@@ -591,6 +731,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         isCancelled = { job?.isActive == false })
                 }
                 restorePkg = opened; restoreError = ""
+                restoreHints = RestoreManager.permissionChecklist(getApplication(), opened)
                 restoreResults = emptyList(); restoreDetail = ""; apkInstallIdx = 0
                 BackupService.showResult(getApplication(), "恢复备份",
                     "备份包已打开，可开始恢复")
@@ -675,6 +816,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (smbAutoUpload && smbConfig() == null) {
             backupDetail = "已开启 SMB 自动上传，请先在设置页填服务器、共享名和账号"; return
         }
+        if (s3AutoUpload && s3Config() == null) {
+            backupDetail = "已开启 S3 自动上传，请先在设置页填 Endpoint/Region/Bucket/密钥"; return
+        }
         busy = true
         progressPercent = 0
         backupDone = false
@@ -689,6 +833,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             encryptPassword = if (encryptEnabled) encryptPassword.toCharArray() else null,
             webDav = if (webDavAutoUpload) webDavConfig() else null,
             smb = if (smbAutoUpload) smbConfig() else null,
+            s3 = if (s3AutoUpload) s3Config() else null,
+            includeAppData = includeAppData,
             destTreeUri = destTreeUri)
         // 前台服务保活：10GB 长备份切后台/息屏不被系统回收；通知取消按钮接 cancelBackup
         BackupService.onCancel = { cancelBackup() }
@@ -724,10 +870,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 backupDetail = "备份完成：${outcome.zipName}（$sizeText）\nSHA-256: ${outcome.zipSha256}" +
                     if (outcome.extraNote.isNotEmpty()) "\n" + outcome.extraNote else 
                 backupDone = true
+                TaskLog.record(getApplication(), "备份", outcome.zipName,
+                    outcome.zipSize, true, outcome.extraNote)
+                refreshTaskHistory()
                 BackupService.showResult(getApplication(), "一键备份",
                     "备份完成：${outcome.zipName}（$sizeText）")
                 loadRecentBackups()
             } catch (e: CancellationException) {
+                TaskLog.record(getApplication(), "备份", "", 0, false, "已取消")
+                refreshTaskHistory()
                 lastBackupResult = "已取消"
                 backupDetail = "备份已取消"
                 backupDone = false
@@ -739,6 +890,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     "备份失败：内存不足（数据量过大）。请减少勾选范围后重试，缓存已自动清理。"
                 else "备份失败：${e.message ?: e.javaClass.simpleName}（详情见设置页崩溃日志）"
                 backupDone = false
+                TaskLog.record(getApplication(), "备份", "", 0, false,
+                    e.message ?: e.javaClass.simpleName)
+                refreshTaskHistory()
             } finally {
                 // 正常收尾（成功/失败/取消）清面包屑；只有被杀进程时它才留下来
                 CrashLog.clearBreadcrumb(getApplication())
@@ -788,6 +942,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         "恢复日历…" to { RestoreManager.restoreCalendar(ctx, pkg) },
                         "恢复系统设置…" to { RestoreManager.restoreSettings(ctx, pkg) },
                         "桌面清单…" to { RestoreManager.launcherSummary(pkg) },
+                        "恢复应用数据…" to { RestoreManager.restoreAppData(ctx, pkg) },
                         "恢复媒体文件…" to {
                             RestoreManager.restoreMedia(ctx, pkg,
                                 onProgress = { name, done, total ->
@@ -812,6 +967,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     out
                 }
                 restoreResults = results
+                TaskLog.record(getApplication(), "恢复",
+                    pkg.manifest.optString("created_at"), 0,
+                    results.all { it.ok },
+                    results.joinToString("；") { "${it.type}:${if (it.ok) "成功" else "失败"}" })
+                refreshTaskHistory()
                 BackupService.showResult(getApplication(), "恢复备份",
                     if (results.all { it.ok }) "恢复完成" else "恢复完成（部分失败，详情见恢复页）")
                 // 三项都成功才删解压的媒体/数据文件；有失败保留供重试

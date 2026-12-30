@@ -145,6 +145,10 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
                             Modifier.padding(start = 16.dp, end = 16.dp), color = TextSub,
                             style = MaterialTheme.typography.bodySmall)
                     }
+                    CheckRow("应用数据（allowBackup，Shizuku）", Icons.Filled.Storage, Cyan, vm.includeAppData) { vm.includeAppData = it }
+                    if (vm.includeAppData) Text("仅对已选且开启 allowBackup 的应用尝试导出数据（bu backup+外部数据），大厂应用基本不支持、会列明跳过；需 Shizuku 就绪。聊天记录/登录状态仍无法备份。",
+                        Modifier.padding(start = 16.dp, end = 16.dp), color = TextSub,
+                        style = MaterialTheme.typography.bodySmall)
                     if (vm.webDavAutoUpload) Text("备份完成自动上传 WebDAV（设置页配置）",
                         Modifier.padding(start = 16.dp, end = 16.dp), color = TextSub,
                         style = MaterialTheme.typography.bodySmall)
@@ -208,6 +212,7 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
             if (vm.includeLauncher) add("桌面清单")
             if (vm.incremental && !vm.encryptEnabled) add("增量")
             if (vm.encryptEnabled) add("加密")
+            if (vm.includeAppData) add("应用数据")
             add("应用 ${vm.selectedPkgs.size} 个")
         }.joinToString(" · ")
         if (vm.busy) {
@@ -280,7 +285,7 @@ private fun StatusCard(vm: MainViewModel) {
 internal fun labelOf(type: String): String = when (type) {
     "apk" -> "应用"; "contacts" -> "通讯录"; "calllog" -> "通话记录"
     "media" -> "照片/文件"; "calendar" -> "日历"; "settings" -> "系统设置"
-    "launcher" -> "桌面清单"; else -> type
+    "launcher" -> "桌面清单"; "appdata" -> "应用数据"; else -> type
 }
 
 @Composable

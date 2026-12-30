@@ -15,7 +15,9 @@ import cc.huxiao.backup.core.CryptoUtil
 import cc.huxiao.backup.core.EngineMode
 import cc.huxiao.backup.core.HashUtil
 import cc.huxiao.backup.core.ItemManifest
+import cc.huxiao.backup.core.S3Client
 import cc.huxiao.backup.core.SmbClient
+import cc.huxiao.backup.core.TransferState
 import cc.huxiao.backup.core.WebDavClient
 import cc.huxiao.backup.core.ZipUtil
 import kotlinx.coroutines.CancellationException
@@ -148,9 +150,11 @@ object BackupManager {
 
         val categoryCount = listOf(sel.includeApk, sel.includeContacts,
             sel.includeCallLog, sel.includeMedia, sel.includeCalendar,
-            sel.includeSettings, sel.includeLauncher).count { it }
+            sel.includeSettings, sel.includeLauncher,
+            sel.includeAppData && sel.includeApk).count { it }
         val totalSteps = categoryCount + 2 +
-            (if (encrypt) 1 else 0) + (if (sel.webDav != null) 1 else 0) + (if (sel.smb != null) 1 else 0)
+            (if (encrypt) 1 else 0) + (if (sel.webDav != null) 1 else 0) +
+            (if (sel.smb != null) 1 else 0) + (if (sel.s3 != null) 1 else 0)
         var completedSteps = 0
         var lastPercent = 0
         val job = currentCoroutineContext()[Job]
@@ -195,6 +199,20 @@ object BackupManager {
         if (sel.includeSettings) { report("导出系统设置…"); items += engine.backupSettings(stage); completedSteps++ }
         if (sel.includeLauncher) { report("导出桌面清单…"); items += engine.backupLauncher(stage); completedSteps++ }
         if (sel.includeMedia) { report("备份照片/视频/下载文件…"); items += engine.backupMedia(stage, sel); completedSteps++ }
+        if (sel.includeAppData && sel.includeApk) {
+            report("尝试备份应用数据（allowBackup）…")
+            val selected = ApkBackup.listAllApps(ctx).filter { it.pkg in sel.apkPkgs }
+            items += runCatching {
+                AppDataBackup.export(ctx, selected, stage) { done, total ->
+                    report("应用数据（$done/$total）…",
+                        if (total > 0) done.toFloat() / total else 1f)
+                }
+            }.getOrElse {
+                if (it is CancellationException) throw it
+                ItemManifest("appdata", false, "应用数据备份失败: ${it.message}", 0)
+            }
+            completedSteps++
+        }
 
         var skippedCount = 0
         if (incremental) {
@@ -204,7 +222,7 @@ object BackupManager {
 
         val manifest = JSONObject()
             .put("app", "虎啸备份")
-            .put("app_version", "1.4.5")
+            .put("app_version", "1.5.0")
             .put("backup_mode", engine.mode.name)
             .put("created_at", ts)
             .put("incremental", incremental)
@@ -273,7 +291,9 @@ object BackupManager {
             report("上传 WebDAV…")
             try {
                 val client = WebDavClient(sel.webDav.url, sel.webDav.user, sel.webDav.password)
-                client.upload(finalFile, name) { p ->
+                client.upload(finalFile, name,
+                    resumeFile = TransferState.fileFor(
+                        File(ctx.filesDir, "transfer"), "webdav-up-$name")) { p ->
                     report("上传 WebDAV（$p%）…", p / 100f)
                 }
                 extraNote += "已上传 WebDAV；"
@@ -289,7 +309,9 @@ object BackupManager {
         if (sel.smb != null) {
             report("上传 SMB…")
             try {
-                SmbClient(sel.smb).upload(finalFile, name) { p ->
+                SmbClient(sel.smb).upload(finalFile, name,
+                    resumeFile = TransferState.fileFor(
+                        File(ctx.filesDir, "transfer"), "smb-up-$name")) { p ->
                     report("上传 SMB（$p%）…", p / 100f)
                 }
                 extraNote += "已上传 SMB；"
@@ -297,6 +319,23 @@ object BackupManager {
                 throw e
             } catch (e: Exception) {
                 extraNote += "SMB 上传失败：${e.message}（本地备份已完成）；"
+            }
+            completedSteps++
+        }
+
+        if (sel.s3 != null) {
+            report("上传 S3…")
+            try {
+                S3Client(sel.s3).upload(finalFile, name,
+                    resumeFile = TransferState.fileFor(
+                        File(ctx.filesDir, "transfer"), "s3-up-$name")) { p ->
+                    report("上传 S3（$p%）…", p / 100f)
+                }
+                extraNote += "已上传 S3；"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                extraNote += "S3 上传失败：${e.message}（本地备份已完成）；"
             }
             completedSteps++
         }

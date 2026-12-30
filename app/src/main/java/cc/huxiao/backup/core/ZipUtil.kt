@@ -3,25 +3,30 @@ package cc.huxiao.backup.core
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
+import java.util.zip.CRC32
 import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 object ZipUtil {
+    /** 小文本类扩展名：DEFLATE 压缩；其余（APK/媒体/大文件）STORED 不压 */
+    private val compressibleExt = setOf(
+        "json", "vcf", "xml", "txt", "log", "csv", "html", "htm", "md",
+        "properties", "ini")
+
     /**
      * 流式打包到任意输出流；deleteSource 边打包边删暂存，缓存峰值减半。
      *
-     * v1.4.4：压缩级别改 NO_COMPRESSION。备份内容以 APK/照片/视频为主，
-     * 本身已压缩，DEFLATE 几乎不减小体积，却让 10GB 打包长时间满载 CPU
-     * （发热/被系统回收进程的嫌疑之一）；0 级走 deflate stored 块，
-     * 仍是标准 zip、恢复端 ZipInputStream/ZipFile 照常读，体积基本不变。
-     * 单文件 >4GB 时 java.util.zip 自动写 ZIP64 扩展（data descriptor 8 字节），
-     * 无需预计算 CRC/size（那是 STORED 才需要的）。
+     * v1.5.0 混合压缩（用户确认：APK 不要压，只压小文本类）：
+     * APK/照片/视频等已压缩内容走 STORED（不压、零 CPU 满载，避免 v1.4.4
+     * 前的发热/被回收问题）；json/vcf/xml/txt/log 等小文本走 DEFLATE
+     * （BEST_SPEED），把 v1.4.4 全不压多出的体积压回去大半。
+     * STORED 需预置 size+CRC32，故大文件打包前多读一遍算 CRC（纯顺序 IO、
+     * 无压缩 CPU）；>4GB 条目 java.util.zip 自动写 ZIP64。
+     * 恢复端 ZipFile 对 STORED/DEFLATED 均照常读，旧包兼容。
      *
-     * onFile：每个文件开始打包时回调（相对路径、已打包字节、总字节），
-     * 供进度细化到文件名 + 面包屑定位卡在哪个文件。
-     * 单文件读取失败抛带文件名的 IOException 整包中止——条目已写一半时
-     * 无法跳过（zip 流会损坏），但绝不静默吞错或假装成功。
+     * onFile：每个文件开始打包时回调（相对路径、已打包字节、总字节）。
+     * 单文件读取失败抛带文件名的 IOException 整包中止，不静默吞错。
      */
     fun zipDirTo(srcDir: File, out: java.io.OutputStream, deleteSource: Boolean = false,
                  onFile: ((relPath: String, doneBytes: Long, totalBytes: Long) -> Unit)? = null) {
@@ -29,12 +34,22 @@ object ZipUtil {
         val totalBytes = files.sumOf { it.length() }
         var doneBytes = 0L
         ZipOutputStream(out.buffered(262144)).use { zos ->
-            zos.setLevel(Deflater.NO_COMPRESSION)
+            zos.setLevel(Deflater.BEST_SPEED)
             for (f in files) {
                 val rel = f.relativeTo(srcDir).path.replace(File.separatorChar, '/')
                 onFile?.invoke(rel, doneBytes, totalBytes)
                 try {
-                    zos.putNextEntry(ZipEntry(rel))
+                    val ext = f.extension.lowercase()
+                    val entry = ZipEntry(rel)
+                    if (ext in compressibleExt && f.length() <= 64L * 1024 * 1024) {
+                        entry.method = ZipEntry.DEFLATED
+                    } else {
+                        entry.method = ZipEntry.STORED
+                        entry.size = f.length()
+                        entry.compressedSize = f.length()
+                        entry.crc = crc32(f)
+                    }
+                    zos.putNextEntry(entry)
                     FileInputStream(f).use { it.copyTo(zos, 262144) }
                     zos.closeEntry()
                 } catch (e: IOException) {
@@ -44,6 +59,19 @@ object ZipUtil {
                 if (deleteSource) f.delete()
             }
         }
+    }
+
+    private fun crc32(f: File): Long {
+        val crc = CRC32()
+        FileInputStream(f).buffered(262144).use { ins ->
+            val buf = ByteArray(262144)
+            while (true) {
+                val n = ins.read(buf)
+                if (n < 0) break
+                crc.update(buf, 0, n)
+            }
+        }
+        return crc.value
     }
 
     fun zipDir(srcDir: File, dest: File) {

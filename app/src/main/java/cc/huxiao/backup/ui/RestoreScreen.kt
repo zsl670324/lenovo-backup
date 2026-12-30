@@ -152,6 +152,35 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                 }
             }
         }
+        // S3 恢复：列出对象存储上的备份包，Range 断点续传下载后打开
+        Column(Modifier.fillMaxWidth().glass().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconTile(Icons.Filled.CloudUpload, Secondary)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text("从 S3 恢复", style = MaterialTheme.typography.titleMedium)
+                    Text("Endpoint/Bucket 在设置页配置", color = TextSub,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                OutlinedButton(onClick = { vm.loadS3Files() },
+                    enabled = !vm.s3Busy && !opening && !vm.restoreBusy) {
+                    Text(if (vm.s3Busy) "处理中…" else "列出备份")
+                }
+            }
+            if (vm.s3Status.isNotEmpty())
+                Text(vm.s3Status, style = MaterialTheme.typography.bodySmall, color = TextSub)
+            vm.s3Files.forEach { f ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(f.name, style = MaterialTheme.typography.bodySmall)
+                        Text(android.text.format.Formatter.formatShortFileSize(ctx, f.size),
+                            color = TextSub, style = MaterialTheme.typography.bodySmall)
+                    }
+                    GradientPill("下载恢复", { vm.downloadS3AndOpen(f) },
+                        enabled = !vm.s3Busy && !opening && !vm.restoreBusy)
+                }
+            }
+        }
         if (opening) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("${vm.openPercent}%", style = MaterialTheme.typography.headlineMedium,
@@ -173,6 +202,16 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
             val device = p.manifest.optJSONObject("device")
             Text("设备：${device?.optString("manufacturer") ?: "?"} ${device?.optString("model") ?: "?"} · " +
                 "Android ${device?.optString("android_version") ?: "?"} · 备份于 ${p.manifest.optString("created_at")}")
+
+            // 恢复向导：权限/前置条件缺失一次性提示
+            if (vm.restoreHints.isNotEmpty()) {
+                Text("恢复前请先处理：", style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.error)
+                vm.restoreHints.forEach { hint ->
+                    Text("• $hint", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error)
+                }
+            }
 
             // APK 恢复
             val apkItem = p.items.firstOrNull { it.type == "apk" }

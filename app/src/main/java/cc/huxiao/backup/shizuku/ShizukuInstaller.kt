@@ -30,6 +30,7 @@ object ShizukuInstaller {
     const val MANAGER_PACKAGE = "moe.shizuku.privileged.api"
     const val REQUEST_CODE = 1001
     const val TRANSACTION_INSTALL = 1
+    const val TRANSACTION_SHELL = 2
     private const val TRANSACTION_DESTROY = 16777115
 
     enum class State { NOT_INSTALLED, NOT_RUNNING, PRE_V11, NOT_GRANTED, READY }
@@ -113,6 +114,29 @@ object ShizukuInstaller {
     }
 
     /**
+     * 通用 shell 执行（v1.5.0 应用数据尝试备份用）：服务进程以 shell 身份
+     * 执行命令数组，带超时（bu backup 等可能等确认挂起，超时强杀如实报错）。
+     * 须在 IO 线程调用。命令由调用方拼装，包名/路径须先净化防注入。
+     */
+    fun shell(binder: IBinder, cmd: List<String>, timeoutMs: Long = 60_000): InstallResult {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeStringArray(cmd.toTypedArray())
+            data.writeLong(timeoutMs)
+            val sent = binder.transact(TRANSACTION_SHELL, data, reply, 0)
+            if (!sent) return InstallResult(false, "与 Shizuku 服务通信失败")
+            val code = reply.readInt()
+            val output = reply.readString() ?: ""
+            InstallResult(code == 0, output.trim())
+        } catch (e: Exception) {
+            InstallResult(false, "shell 调用失败：${e.message}")
+        } finally {
+            data.recycle(); reply.recycle()
+        }
+    }
+
+    /**
      * shell 身份读不到本应用私有 cacheDir，先把 APK 拷到外部专属目录
      * （Android/data/<pkg>/files，shell 可读），装完清理。
      */
@@ -143,6 +167,14 @@ class ShizukuInstallService : Binder() {
                 reply?.writeString(output)
                 return true
             }
+            ShizukuInstaller.TRANSACTION_SHELL -> {
+                val cmd = data.createStringArray()?.toList().orEmpty()
+                val timeoutMs = data.readLong()
+                val (exit, output) = runShell(cmd, timeoutMs)
+                reply?.writeInt(exit)
+                reply?.writeString(output)
+                return true
+            }
             16777115 -> { // destroy（官方约定事务码）
                 reply?.writeInt(0)
                 Thread { Thread.sleep(100); kotlin.system.exitProcess(0) }.start()
@@ -158,6 +190,33 @@ class ShizukuInstallService : Binder() {
         proc.waitFor() to output.trim()
     } catch (e: Exception) {
         1 to "执行 ${cmd.joinToString(" ")} 失败：${e.message}"
+    }
+
+    /** 通用 shell：输出限长防 Parcel 溢出；超时强杀（bu 等确认场景） */
+    private fun runShell(cmd: List<String>, timeoutMs: Long): Pair<Int, String> {
+        if (cmd.isEmpty()) return 1 to "空命令"
+        return try {
+            val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+            val sb = StringBuilder()
+            val reader = Thread {
+                runCatching {
+                    proc.inputStream.bufferedReader().forEachLine {
+                        if (sb.length < 8000) sb.append(it).append("\n")
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            val finished = proc.waitFor(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                reader.join(1000)
+                124 to "命令超时（${timeoutMs / 1000} 秒，已强杀）：$sb"
+            } else {
+                reader.join(2000)
+                proc.exitValue() to sb.toString().trim()
+            }
+        } catch (e: Exception) {
+            1 to "执行失败：${e.message}"
+        }
     }
 
     /**

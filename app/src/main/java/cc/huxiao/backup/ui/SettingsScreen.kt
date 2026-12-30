@@ -30,7 +30,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
         HelpScreen(modifier) { showHelp = false }
         return
     }
-    LaunchedEffect(Unit) { vm.refreshShizuku(); vm.refreshCacheSize() }
+    LaunchedEffect(Unit) { vm.refreshShizuku(); vm.refreshCacheSize(); vm.refreshTaskHistory() }
     val ctx = LocalContext.current
     val destLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -69,6 +69,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
         }
         WebDavSection(vm)
         SmbSection(vm)
+        S3Section(vm)
 
         GroupTitle("安装与权限")
         SettingCard {
@@ -94,6 +95,9 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
                 }
             }
         }
+
+        GroupTitle("记录")
+        TaskHistorySection(vm)
 
         GroupTitle("关于")
         SettingCard {
@@ -153,8 +157,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.4.5"
-        } catch (e: Exception) { "1.4.5" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.5.0"
+        } catch (e: Exception) { "1.5.0" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
@@ -304,6 +308,99 @@ private fun SmbSection(vm: MainViewModel) {
     }
 }
 
+@Composable
+private fun S3Section(vm: MainViewModel) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    SettingCard {
+        Row(Modifier.fillMaxWidth().clickable { open = !open },
+            verticalAlignment = Alignment.CenterVertically) {
+            IconTile(Icons.Filled.CloudUpload, Secondary)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text("S3 兼容存储", style = MaterialTheme.typography.titleMedium)
+                Text(if (vm.s3Bucket.isBlank()) "未配置"
+                    else if (vm.s3AutoUpload) "已配置 · 自动上传开" else "已配置",
+                    color = TextSub, style = MaterialTheme.typography.bodySmall)
+            }
+            Icon(if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null,
+                tint = TextSub)
+        }
+        AnimatedVisibility(open) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("兼容阿里 OSS / 腾讯 COS / 七牛 / MinIO 等 S3 接口；大包分片上传断点续传。",
+                    style = MaterialTheme.typography.bodySmall, color = TextSub)
+                OutlinedTextField(vm.s3Endpoint, { vm.s3Endpoint = it }, Modifier.fillMaxWidth(),
+                    placeholder = { Text("Endpoint，如 https://oss-cn-hangzhou.aliyuncs.com") },
+                    singleLine = true)
+                OutlinedTextField(vm.s3Region, { vm.s3Region = it }, Modifier.fillMaxWidth(),
+                    placeholder = { Text("Region，如 cn-hangzhou") }, singleLine = true)
+                OutlinedTextField(vm.s3Bucket, { vm.s3Bucket = it }, Modifier.fillMaxWidth(),
+                    placeholder = { Text("Bucket 名称") }, singleLine = true)
+                OutlinedTextField(vm.s3Prefix, { vm.s3Prefix = it }, Modifier.fillMaxWidth(),
+                    placeholder = { Text("前缀目录（可选），如 backup/") }, singleLine = true)
+                OutlinedTextField(vm.s3AccessKey, { vm.s3AccessKey = it }, Modifier.fillMaxWidth(),
+                    placeholder = { Text("AccessKey ID") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation())
+                OutlinedTextField(vm.s3SecretKey, { vm.s3SecretKey = it }, Modifier.fillMaxWidth(),
+                    placeholder = { Text("SecretKey") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation())
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("备份完成自动上传（可与 WebDAV/SMB 同开）", Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyMedium)
+                    Switch(checked = vm.s3AutoUpload,
+                        onCheckedChange = { vm.s3AutoUpload = it; vm.saveS3() })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { vm.saveS3() }, enabled = !vm.s3Busy) {
+                        Text("保存")
+                    }
+                    OutlinedButton(onClick = { vm.testS3() }, enabled = !vm.s3Busy) {
+                        Text(if (vm.s3Busy) "处理中…" else "测试连接")
+                    }
+                }
+                if (vm.s3Status.isNotEmpty())
+                    Text(vm.s3Status, style = MaterialTheme.typography.bodySmall, color = TextSub)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TaskHistorySection(vm: MainViewModel) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    SettingCard {
+        Row(Modifier.fillMaxWidth().clickable { open = !open },
+            verticalAlignment = Alignment.CenterVertically) {
+            IconTile(Icons.Filled.History, Primary)
+            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                Text("任务记录", style = MaterialTheme.typography.titleMedium)
+                Text(if (vm.taskHistory.isEmpty()) "暂无记录"
+                    else "最近 ${vm.taskHistory.size} 条备份/恢复",
+                    color = TextSub, style = MaterialTheme.typography.bodySmall)
+            }
+            Icon(if (open) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null,
+                tint = TextSub)
+        }
+        AnimatedVisibility(open) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                vm.taskHistory.take(20).forEach { e ->
+                    val time = java.text.SimpleDateFormat("MM-dd HH:mm",
+                        java.util.Locale.getDefault()).format(java.util.Date(e.timeMillis))
+                    val size = if (e.sizeBytes > 0) " · " +
+                        android.text.format.Formatter.formatShortFileSize(ctx, e.sizeBytes)
+                        else ""
+                    Text("${if (e.ok) "✅" else "❌"} $time ${e.kind}$size" +
+                        (if (e.name.isNotEmpty()) "\n${e.name}" else "") +
+                        (if (e.detail.isNotEmpty()) "\n${e.detail}" else ""),
+                        style = MaterialTheme.typography.bodySmall, color = TextSub)
+                }
+                if (vm.taskHistory.isNotEmpty())
+                    TextButton(onClick = { vm.clearTaskHistory() }) { Text("清空记录") }
+            }
+        }
+    }
+}
+
 /** 全部说明集中一页：功能范围、权限用途、注意事项。 */
 @Composable
 private fun HelpScreen(modifier: Modifier, onBack: () -> Unit) {
@@ -320,7 +417,8 @@ private fun HelpScreen(modifier: Modifier, onBack: () -> Unit) {
             "• 照片、文件备份与恢复到原位置、原文件名\n" +
             "• 系统设置白名单（铃声/亮度/旋转/息屏/字体缩放等；动画缩放无写权限会跳过）\n" +
             "• 桌面清单导出（应用+可读快捷方式，供手动对照；布局/小部件无法自动恢复）\n" +
-            "• 增量备份、AES-256 加密备份包、WebDAV/SMB 备份/恢复、自选目录/USB 备份位置\n\n" +
+            "• 增量备份、AES-256 加密备份包、WebDAV/SMB/S3 备份/恢复（断点续传）、自选目录/USB 备份位置\n" +
+            "• allowBackup 应用数据尝试备份（Shizuku，大厂应用基本不支持，失败列明原因）\n\n" +
             "做不到（无 Root 限制）：看不到应用私有数据，聊天记录、应用登录状态、" +
             "WiFi 密码、应用内部设置与游戏进度无法备份，恢复后需重新登录。\n\n" +
             "身份验证器：备份的 APK 不含验证码账号数据。换机或清机前，请先在验证器里" +
@@ -339,7 +437,7 @@ private fun HelpScreen(modifier: Modifier, onBack: () -> Unit) {
             "• WebDAV 兼容坚果云/Alist/群晖等标准 WebDAV（虎啸网盘不是 WebDAV）；" +
             "SMB 兼容 Windows 共享文件夹（填电脑局域网 IP、共享名、Windows 账号密码，" +
             "手机与电脑同一局域网）；两者自动上传可同开，依次上传。" +
-            "密码经 AndroidKeyStore 加密存本地，不明文落盘；恢复页可从 WebDAV/SMB 下载备份包。\n" +
+            "密码经 AndroidKeyStore 加密存本地，不明文落盘；恢复页可从 WebDAV/SMB/S3 下载备份包，上传/下载断线后下次自动断点续传（WebDAV 服务端不支持 Range 时降级全量重传）。S3 兼容阿里 OSS/腾讯 COS/七牛/MinIO（填 Endpoint/Region/Bucket/AccessKey/SecretKey）。\n" +
             "• Shizuku：手机重启后需重新打开 Shizuku 用无线调试启动（配对只需一次）；" +
             "此前已装成分身的应用请手动卸载分身后重新一键安装。\n" +
             "• 临时缓存是恢复解压、安装暂存等临时文件，备份/恢复后自动清理；" +

@@ -11,6 +11,7 @@ import android.provider.ContactsContract
 import android.provider.MediaStore
 import android.provider.Settings
 import android.webkit.MimeTypeMap
+import cc.huxiao.backup.backup.AppDataBackup
 import cc.huxiao.backup.backup.CalendarBackup
 import cc.huxiao.backup.backup.SettingsBackup
 import cc.huxiao.backup.core.CryptoUtil
@@ -215,6 +216,8 @@ object RestoreManager {
         File(ctx.cacheDir, "restore_in.zip.enc"),
         File(ctx.cacheDir, "restore_base.zip"),
         File(ctx.cacheDir, "webdav_download"),
+        File(ctx.cacheDir, "smb_download"),
+        File(ctx.cacheDir, "s3_download"),
         File(ctx.cacheDir, "backup"),
         File(ctx.cacheDir, "update"),
         ctx.getExternalFilesDir(null)?.let { File(it, "install-tmp") },
@@ -226,9 +229,20 @@ object RestoreManager {
         else f.walkTopDown().filter { it.isFile }.sumOf { it.length() }
     }
 
-    /** 清理全部临时缓存（不动 Download/HuxiaoBackup 里的备份包） */
+    /**
+     * 清理全部临时缓存（不动 Download/HuxiaoBackup 里的备份包）。
+     * v1.5.0：下载目录里的 .part 断点文件保留，断线/重启后可续传；
+     * 手动清理同样保留 .part（体积即已下部分，续传完成自动改名消失）。
+     */
     fun clearCache(ctx: Context) {
-        cacheTargets(ctx).forEach { runCatching { it.deleteRecursively() } }
+        cacheTargets(ctx).forEach { target ->
+            runCatching {
+                if (target.isDirectory && target.name.endsWith("_download")) {
+                    target.walkTopDown().filter { it.isFile && !it.name.endsWith(".part") }
+                        .forEach { it.delete() }
+                } else target.deleteRecursively()
+            }
+        }
     }
 
     /**
@@ -255,6 +269,42 @@ object RestoreManager {
                     it.name == "calendar.json" || it.name == "settings.json")
             }?.forEach { it.delete() }
         }
+    }
+
+    /** 恢复 allowBackup 应用数据（Shizuku bu restore/外部数据），无此项返回跳过 */
+    fun restoreAppData(ctx: Context, pkg: BackupPackage): RestoreResult {
+        val item = pkg.items.firstOrNull { it.type == "appdata" }
+            ?: return RestoreResult("appdata", true, "备份包无应用数据，跳过")
+        val (ok, detail) = kotlinx.coroutines.runBlocking {
+            AppDataBackup.restore(ctx, pkg.dir, item)
+        }
+        return RestoreResult("appdata", ok, detail)
+    }
+
+    /**
+     * 恢复向导简版（v1.5.0）：打开包后按包内分项列出缺失权限/前置条件，
+     * 恢复前一次性提示，避免恢复到一半才发现某项没权限。
+     */
+    fun permissionChecklist(ctx: Context, pkg: BackupPackage): List<String> {
+        val out = mutableListOf<String>()
+        fun granted(perm: String) =
+            ctx.checkSelfPermission(perm) == PackageManager.PERMISSION_GRANTED
+        val types = pkg.items.filter { it.ok }.map { it.type }.toSet()
+        if ("contacts" in types && !granted(Manifest.permission.WRITE_CONTACTS))
+            out += "通讯录：未授予写入通讯录权限"
+        if ("calllog" in types && !granted(Manifest.permission.WRITE_CALL_LOG))
+            out += "通话记录：未授予写入通话记录权限（部分系统还需设为默认电话应用）"
+        if ("calendar" in types && !granted(Manifest.permission.WRITE_CALENDAR))
+            out += "日历：未授予写入日历权限"
+        if ("settings" in types && !SettingsBackup.canWrite(ctx))
+            out += "系统设置：未授权「修改系统设置」（设置页可去授权）"
+        if ("apk" in types && !canInstallApps(ctx))
+            out += "应用安装：未允许安装未知应用"
+        if ("appdata" in types &&
+            cc.huxiao.backup.shizuku.ShizukuInstaller.state(ctx) !=
+            cc.huxiao.backup.shizuku.ShizukuInstaller.State.READY)
+            out += "应用数据：Shizuku 未就绪（启动并授权后才能恢复）"
+        return out
     }
 
     /** 逐个 APK 弹出系统安装器 */
