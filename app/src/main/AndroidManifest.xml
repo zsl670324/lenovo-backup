@@ -18,6 +18,10 @@
     <!-- 修改系统设置是特殊权限，运行时在系统页授权（Settings.System.canWrite） -->
     <uses-permission android:name="android.permission.WRITE_SETTINGS"/>
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23"/>
+    <!-- 备份前台服务：长备份后台/息屏保活 + 进度通知 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 
     <queries>
         <package android:name="moe.shizuku.privileged.api"/>
@@ -36,6 +40,10 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+
+        <service android:name=".BackupService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"/>
 
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

@@ -13,6 +13,7 @@ import cc.huxiao.backup.backup.BackupManager
 import cc.huxiao.backup.backup.InstalledApp
 import cc.huxiao.backup.backup.RootlessEngine
 import cc.huxiao.backup.core.BackupSelection
+import cc.huxiao.backup.core.CrashLog
 import cc.huxiao.backup.core.SecureStore
 import cc.huxiao.backup.core.WebDavClient
 import cc.huxiao.backup.core.SmbClient
@@ -183,7 +184,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener { refreshShizuku() }
     private val binderDeadListener = Shizuku.OnBinderDeadListener { refreshShizuku() }
 
+    // 崩溃日志/上次中断位置（设置页查看复制，定位大包闪退）
+    var crashLogText by mutableStateOf("")
+
+    fun refreshCrashLog() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val text = CrashLog.readCrashLog(getApplication())
+            withContext(Dispatchers.Main) { crashLogText = text }
+        }
+    }
+
+    fun clearCrashLog() {
+        CrashLog.clearCrashLog(getApplication())
+        crashLogText = ""
+    }
+
     init {
+        // 上次备份若被系统杀进程，面包屑还在：状态卡直接显示中断位置
+        val crumb = CrashLog.readBreadcrumb(app)
+        if (crumb.isNotEmpty()) {
+            backupDetail = "上次备份中断于：$crumb\n（进程被系统回收或闪退；设置页可查看崩溃日志）"
+            lastBackupResult = "已中断"
+        }
         startupCleanup = viewModelScope.async(Dispatchers.IO) {
             RestoreManager.clearCache(getApplication())
         }
@@ -587,6 +609,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             webDav = if (webDavAutoUpload) webDavConfig() else null,
             smb = if (smbAutoUpload) smbConfig() else null,
             destTreeUri = destTreeUri)
+        // 前台服务保活：10GB 长备份切后台/息屏不被系统回收；通知取消按钮接 cancelBackup
+        BackupService.onCancel = { cancelBackup() }
+        BackupService.start(getApplication())
+        CrashLog.breadcrumb(getApplication(), "备份开始", force = true)
         backupJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 startupCleanup.await() // 等启动清理结束再写暂存，防竞态删文件
@@ -618,18 +644,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (outcome.extraNote.isNotEmpty()) "\n" + outcome.extraNote else 
                 backupDone = true
                 loadRecentBackups()
-            } catch (e: OutOfMemoryError) {
-                lastBackupResult = "失败"
-                backupDetail = "备份失败：内存不足（数据量过大）。请减少勾选范围后重试，缓存已自动清理。"
-                backupDone = false
             } catch (e: CancellationException) {
                 lastBackupResult = "已取消"
                 backupDetail = "备份已取消"
                 backupDone = false
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
+                // 含 OutOfMemoryError 等 Error：不闪退，写崩溃日志供回传定位
+                CrashLog.appendCrash(getApplication(), Thread.currentThread(), e)
                 lastBackupResult = "失败"
-                backupDetail = "备份失败：${e.message}"
+                backupDetail = if (e is OutOfMemoryError)
+                    "备份失败：内存不足（数据量过大）。请减少勾选范围后重试，缓存已自动清理。"
+                else "备份失败：${e.message ?: e.javaClass.simpleName}（详情见设置页崩溃日志）"
+                backupDone = false
             } finally {
+                // 正常收尾（成功/失败/取消）清面包屑；只有被杀进程时它才留下来
+                CrashLog.clearBreadcrumb(getApplication())
+                BackupService.stop(getApplication())
                 busy = false
                 progressText = ""
                 progressPercent = 0

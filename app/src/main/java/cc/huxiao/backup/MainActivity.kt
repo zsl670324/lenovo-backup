@@ -31,6 +31,7 @@ import cc.huxiao.backup.ui.*
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        cc.huxiao.backup.core.CrashLog.install(this)
         val bars = SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         enableEdgeToEdge(bars, bars)
         setContent { HuxiaoBackupTheme { AppRoot() } }
