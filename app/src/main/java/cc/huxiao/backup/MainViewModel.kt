@@ -563,6 +563,310 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- 手动上传本地备份（v1.5.4）：上传前逐个已配置目标查重 ----
+    // 同名+同大小 = 已存在跳过；同名不同大小 = 冲突弹窗选覆盖/跳过；
+    // 不存在 = 正常上传（复用各协议断点续传）。只传已配置目标，
+    // 不受「自动上传」开关影响（手动即明确意图）。
+    var manualUploadBusy by mutableStateOf(false)
+    var manualUploadPercent by mutableStateOf(0)
+    var manualUploadText by mutableStateOf("")
+    var manualUploadResult by mutableStateOf("")
+    // 冲突待决策：非空时恢复页弹窗，resolveManualConflicts(覆盖?)，null=取消全部
+    var manualConflicts by mutableStateOf<List<String>>(emptyList())
+    private var manualUploadJob: Job? = null
+    private var pendingManual: PendingManualUpload? = null
+
+    private data class ManualTarget(
+        val label: String,
+        val resumeKey: String,
+        val remoteSize: (String) -> Long?,
+        val upload: (File, String, File?, () -> Boolean, (Int) -> Unit) -> Unit)
+
+    private data class PendingManualUpload(
+        val uri: Uri, val name: String, val size: Long,
+        val plan: List<Pair<ManualTarget, Long?>>) // target to 远程大小(null=不存在)
+
+    private fun manualTargets(): List<ManualTarget> {
+        val out = mutableListOf<ManualTarget>()
+        webDavConfig()?.let { cfg ->
+            out += ManualTarget("WebDAV", "webdav-up-",
+                { n -> WebDavClient(cfg.url, cfg.user, cfg.password).remoteFileSize(n) },
+                { f, n, r, c, p ->
+                    WebDavClient(cfg.url, cfg.user, cfg.password)
+                        .upload(f, n, isCancelled = c, resumeFile = r, onProgress = p)
+                })
+        }
+        smbConfig()?.let { cfg ->
+            out += ManualTarget("SMB", "smb-up-",
+                { n -> SmbClient(cfg).remoteFileSize(n) },
+                { f, n, r, c, p ->
+                    SmbClient(cfg).upload(f, n, isCancelled = c, resumeFile = r, onProgress = p)
+                })
+        }
+        s3Config()?.let { cfg ->
+            out += ManualTarget("S3", "s3-up-",
+                { n -> S3Client(cfg).remoteFileSize(n) },
+                { f, n, r, c, p ->
+                    S3Client(cfg).upload(f, n, resumeFile = r, isCancelled = c, onProgress = p)
+                })
+        }
+        return out
+    }
+
+    /** 手动上传入口：文件选择器选的任意 .zip/.zip.enc，或备份记录每项的上传按钮 */
+    fun manualUpload(uri: Uri) {
+        if (manualUploadBusy) return
+        if (busy || restoreBusy || restoreOpening || installBusy) {
+            manualUploadResult = "有备份/恢复任务进行中，请等它完成或取消后再手动上传"
+            return
+        }
+        val targets = manualTargets()
+        if (targets.isEmpty()) {
+            manualUploadResult = "还没有配置任何网盘目标：请先在设置页「网盘备份」里配置 WebDAV / SMB / S3"
+            return
+        }
+        manualUploadBusy = true
+        manualUploadPercent = 0
+        manualUploadResult = ""
+        manualUploadText = "正在读取本地文件信息…"
+        manualUploadJob = viewModelScope.launch {
+            try {
+                val (name, size) = withContext(Dispatchers.IO) { queryNameSize(uri) }
+                if (!name.endsWith(".zip") && !name.endsWith(".zip.enc"))
+                    throw IllegalStateException("只能上传备份包文件（.zip / .zip.enc）：$name")
+                if (size <= 0) throw IllegalStateException("读不到本地文件大小：$name")
+                manualUploadText = "正在比对服务端是否已有 $name…"
+                val plan = withContext(Dispatchers.IO) {
+                    targets.map { t ->
+                        t to try { t.remoteSize(name) } catch (e: Exception) {
+                            throw IllegalStateException("${t.label} 查重失败：${e.message}")
+                        }
+                    }
+                }
+                val conflicts = plan.filter { it.second != null && it.second != size }
+                if (conflicts.isNotEmpty()) {
+                    // 冲突先停下等用户决策，其余目标也不先传，避免传一半再取消
+                    pendingManual = PendingManualUpload(uri, name, size, plan)
+                    manualConflicts = conflicts.map { (t, remote) ->
+                        "${t.label}：服务端已有同名文件，大小 " +
+                            android.text.format.Formatter.formatShortFileSize(
+                                getApplication(), remote ?: 0) +
+                            "，本地 " + android.text.format.Formatter
+                                .formatShortFileSize(getApplication(), size)
+                    }
+                    manualUploadText = "服务端有同名不同大小的文件，请选择处理方式"
+                    return@launch
+                }
+                doManualUpload(PendingManualUpload(uri, name, size, plan), overwrite = false)
+                manualUploadBusy = false
+            } catch (e: CancellationException) {
+                manualUploadResult = "手动上传已取消"
+                manualUploadBusy = false
+            } catch (e: Exception) {
+                manualUploadResult = "手动上传失败：${e.message}"
+                manualUploadBusy = false
+            } finally {
+                if (pendingManual == null) manualUploadText = ""
+            }
+        }
+    }
+
+    /** 冲突弹窗决策：true=覆盖冲突项，false=跳过冲突项其余照常，null=取消全部 */
+    fun resolveManualConflicts(overwrite: Boolean?) {
+        val pending = pendingManual ?: return
+        pendingManual = null
+        manualConflicts = emptyList()
+        if (overwrite == null) {
+            manualUploadResult = "已取消手动上传（服务端同名文件未改动）"
+            manualUploadBusy = false
+            manualUploadText = ""
+            return
+        }
+        manualUploadJob = viewModelScope.launch {
+            try {
+                doManualUpload(pending, overwrite)
+            } catch (e: CancellationException) {
+                manualUploadResult = "手动上传已取消（断点已保留，下次手动上传同文件自动续传）"
+            } catch (e: Exception) {
+                manualUploadResult = "手动上传失败：${e.message}"
+            } finally {
+                manualUploadBusy = false
+                manualUploadText = ""
+            }
+        }
+    }
+
+    fun cancelManualUpload() { manualUploadJob?.cancel() }
+
+    private suspend fun doManualUpload(pending: PendingManualUpload, overwrite: Boolean) {
+        val ctx = getApplication<Application>()
+        val results = mutableListOf<String>()
+        val toUpload = pending.plan.filter { (t, remote) ->
+            when {
+                remote == null -> true
+                remote == pending.size -> {
+                    results += "${t.label}：服务端已存在相同文件（同名同大小），跳过"
+                    // 已传完的旧断点记录清掉，避免下次误续
+                    TransferState.clear(TransferState.fileFor(
+                        File(ctx.filesDir, "transfer"), t.resumeKey + pending.name))
+                    false
+                }
+                overwrite -> true
+                else -> {
+                    results += "${t.label}：服务端同名文件大小不同，已按选择跳过"
+                    false
+                }
+            }
+        }
+        if (toUpload.isEmpty()) {
+            manualUploadResult = results.joinToString("\n")
+            TaskLog.record(ctx, "手动上传", pending.name, pending.size, true,
+                results.joinToString("；"))
+            refreshTaskHistory()
+            return
+        }
+        BackupService.onCancel = { cancelManualUpload() }
+        BackupService.start(ctx, title = "手动上传备份",
+            text = "准备上传 ${pending.name}…", cancelLabel = "取消上传")
+        var tempCopy: File? = null
+        try {
+            val local = withContext(Dispatchers.IO) {
+                resolveLocalFile(pending.uri, pending.name, pending.size) { p ->
+                    viewModelScope.launch(Dispatchers.Main) {
+                        manualUploadText = "准备本地文件 ${pending.name}：$p%"
+                        manualUploadPercent = p
+                    }
+                    BackupService.update(ctx, "准备本地文件…", p,
+                        title = "手动上传备份", cancelLabel = "取消上传")
+                }.also { if (it.second) tempCopy = it.first }
+            }.first
+            toUpload.forEachIndexed { idx, (t, remote) ->
+                if (manualUploadJob?.isActive == false)
+                    throw CancellationException("已取消")
+                val isOverwrite = remote != null && remote != pending.size
+                if (isOverwrite) {
+                    // 覆盖时清旧断点：否则上传会把服务端旧文件当断点续写，
+                    // 前半截仍是旧内容（SMB 随机写尤其危险）
+                    TransferState.clear(TransferState.fileFor(
+                        File(ctx.filesDir, "transfer"), t.resumeKey + pending.name))
+                }
+                manualUploadText = "上传 ${t.label}（${idx + 1}/${toUpload.size}）…"
+                manualUploadPercent = 0
+                try {
+                    withContext(Dispatchers.IO) {
+                        t.upload(local, pending.name,
+                            TransferState.fileFor(File(ctx.filesDir, "transfer"),
+                                t.resumeKey + pending.name),
+                            { manualUploadJob?.isActive == false }) { p ->
+                            viewModelScope.launch(Dispatchers.Main) {
+                                manualUploadPercent = p
+                                manualUploadText =
+                                    "上传 ${t.label} ${pending.name}：$p%（${idx + 1}/${toUpload.size}）"
+                            }
+                            BackupService.update(ctx,
+                                "上传 ${t.label} ${pending.name}…", p,
+                                title = "手动上传备份", cancelLabel = "取消上传")
+                        }
+                    }
+                    results += "${t.label}：" +
+                        if (isOverwrite) "已覆盖上传成功" else "上传成功"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    results += "${t.label}：上传失败：${e.message}"
+                }
+            }
+            manualUploadResult = results.joinToString("\n")
+            val ok = results.none { it.contains("失败") }
+            TaskLog.record(ctx, "手动上传", pending.name, pending.size, ok,
+                results.joinToString("；"))
+            refreshTaskHistory()
+            BackupService.showResult(ctx, "手动上传备份",
+                if (ok) "${pending.name} 处理完成" else "${pending.name} 部分失败，详情见恢复页")
+        } finally {
+            tempCopy?.delete()
+            BackupService.stop(ctx)
+        }
+    }
+
+    /** 本地文件名称+大小（SAF/MediaStore 通用） */
+    private fun queryNameSize(uri: Uri): Pair<String, Long> {
+        val ctx = getApplication<Application>()
+        if (uri.scheme == "file") {
+            val f = File(uri.path ?: "")
+            return f.name to f.length()
+        }
+        var name = ""
+        var size = -1L
+        ctx.contentResolver.query(uri,
+            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME,
+                android.provider.OpenableColumns.SIZE),
+            null, null, null)?.use { c ->
+            if (c.moveToFirst()) {
+                name = c.getString(0) ?: ""
+                if (!c.isNull(1)) size = c.getLong(1)
+            }
+        }
+        if (name.isEmpty()) name = uri.lastPathSegment?.substringAfterLast('/') ?: ""
+        if (size <= 0) size = runCatching {
+            androidx.documentfile.provider.DocumentFile.fromSingleUri(ctx, uri)
+                ?.length() ?: -1L
+        }.getOrDefault(-1L)
+        return name to size
+    }
+
+    /**
+     * 上传客户端是 File 随机读（断点续传要 seek）。优先解析真实路径零拷贝
+     * （备份记录在 Download/HuxiaoBackup 一般可直读）；解析不到才拷到缓存，
+     * 拷前查剩余空间，拷完由调用方删除。返回 文件 to 是否临时副本。
+     */
+    private fun resolveLocalFile(uri: Uri, name: String, size: Long,
+                                 onCopyProgress: (Int) -> Unit): Pair<File, Boolean> {
+        val ctx = getApplication<Application>()
+        val candidates = mutableListOf<File>()
+        if (uri.scheme == "file") uri.path?.let { candidates += File(it) }
+        runCatching {
+            ctx.contentResolver.query(uri,
+                arrayOf(MediaStore.MediaColumns.DATA), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0)?.let { candidates += File(it) }
+            }
+        }
+        val download = android.os.Environment.getExternalStoragePublicDirectory(
+            android.os.Environment.DIRECTORY_DOWNLOADS)
+        candidates += File(File(download, "HuxiaoBackup"), name)
+        candidates += File(download, name)
+        candidates.firstOrNull { it.exists() && it.canRead() && it.length() == size }
+            ?.let { return it to false }
+        val dir = File(ctx.cacheDir, "manual_upload").apply { mkdirs() }
+        val avail = android.os.StatFs(dir.absolutePath).availableBytes
+        if (avail < size + 512L * 1024 * 1024) throw IllegalStateException(
+            "本地文件无法直读、需先拷到缓存，但剩余空间不足（需约 " +
+                android.text.format.Formatter.formatShortFileSize(ctx, size) + "）")
+        val dest = File(dir, name)
+        dest.delete()
+        ctx.contentResolver.openInputStream(uri)?.use { ins ->
+            dest.outputStream().buffered().use { out ->
+                val buf = ByteArray(65536)
+                var done = 0L
+                var last = -1
+                while (true) {
+                    if (manualUploadJob?.isActive == false)
+                        throw CancellationException("已取消")
+                    val n = ins.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n); done += n
+                    val p = (done * 100 / size.coerceAtLeast(1)).toInt()
+                    if (p != last) { last = p; onCopyProgress(p) }
+                }
+            }
+        } ?: throw IllegalStateException("无法打开本地文件：$name")
+        if (dest.length() != size) {
+            dest.delete()
+            throw IllegalStateException("本地文件读取不完整：${dest.length()}/$size")
+        }
+        return dest to true
+    }
+
     fun refreshTaskHistory() {
         viewModelScope.launch(Dispatchers.IO) {
             val list = TaskLog.list(getApplication())
