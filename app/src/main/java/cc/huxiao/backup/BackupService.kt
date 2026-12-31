@@ -20,8 +20,6 @@ import androidx.core.app.NotificationCompat
  * 备份与恢复互斥（ViewModel 守卫），同一时刻只有一个任务占用本服务。
  */
 class BackupService : Service() {
-    private var title = "一键备份"
-    private var cancelLabel = "取消备份"
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -32,38 +30,15 @@ class BackupService : Service() {
         }
         val text = intent?.getStringExtra(EXTRA_TEXT) ?: "正在备份…"
         val percent = intent?.getIntExtra(EXTRA_PERCENT, 0) ?: 0
-        intent?.getStringExtra(EXTRA_TITLE)?.let { title = it }
-        intent?.getStringExtra(EXTRA_CANCEL_LABEL)?.let { cancelLabel = it }
-        val notif = buildNotification(text, percent)
+        intent?.getStringExtra(EXTRA_TITLE)?.let { currentTitle = it }
+        intent?.getStringExtra(EXTRA_CANCEL_LABEL)?.let { currentCancelLabel = it }
+        val notif = buildNotification(this, text, percent)
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIF_ID, notif)
         }
         return START_NOT_STICKY
-    }
-
-    private fun buildNotification(text: String, percent: Int): Notification {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(
-            CHANNEL_ID, "备份/恢复进度", NotificationManager.IMPORTANCE_LOW))
-        val openIntent = PendingIntent.getActivity(this, 0,
-            Intent(this, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val cancelIntent = PendingIntent.getService(this, 1,
-            Intent(this, BackupService::class.java).setAction(ACTION_CANCEL),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setProgress(100, percent.coerceIn(0, 100), percent <= 0)
-            .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .setContentIntent(openIntent)
-            .addAction(0, cancelLabel, cancelIntent)
-            .build()
     }
 
     companion object {
@@ -78,10 +53,40 @@ class BackupService : Service() {
         private const val RESULT_NOTIF_ID = 1002
         @Volatile var onCancel: (() -> Unit)? = null
         @Volatile private var lastUpdateAt = 0L
+        @Volatile private var lastPercent = -1
+        // 当前任务标题/取消文案：update 直发通知时复用，单一数据源
+        @Volatile private var currentTitle = "一键备份"
+        @Volatile private var currentCancelLabel = "取消备份"
+
+        private fun buildNotification(ctx: Context, text: String, percent: Int): Notification {
+            val nm = ctx.getSystemService(NotificationManager::class.java)
+            nm.createNotificationChannel(NotificationChannel(
+                CHANNEL_ID, "备份/恢复进度", NotificationManager.IMPORTANCE_LOW))
+            val openIntent = PendingIntent.getActivity(ctx, 0,
+                Intent(ctx, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val cancelIntent = PendingIntent.getService(ctx, 1,
+                Intent(ctx, BackupService::class.java).setAction(ACTION_CANCEL),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            return NotificationCompat.Builder(ctx, CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentTitle(currentTitle)
+                .setContentText(text)
+                .setProgress(100, percent.coerceIn(0, 100), percent <= 0)
+                .setOngoing(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(openIntent)
+                .addAction(0, currentCancelLabel, cancelIntent)
+                .build()
+        }
 
         fun start(ctx: Context, title: String = "一键备份",
                   text: String = "正在备份…", cancelLabel: String = "取消备份") {
             lastUpdateAt = 0L
+            lastPercent = -1
+            currentTitle = title
+            currentCancelLabel = cancelLabel
             runCatching {
                 ctx.startForegroundService(Intent(ctx, BackupService::class.java)
                     .putExtra(EXTRA_TITLE, title)
@@ -90,19 +95,25 @@ class BackupService : Service() {
             }
         }
 
-        /** 节流 1 秒更新通知，避免打包小文件时频繁刷新 */
+        /**
+         * 更新前台通知（v1.5.6）：直接 NotificationManager.notify 同一 ID，
+         * 不再 startService 发 Intent——App 切后台后 startService 受后台启动
+         * 限制、异常被吞，通知进度冻结、打开 App 才同步（手动上传实测）。
+         * 节流：距上次 <500ms 且百分比变化 <1 且非 0/100 时跳过。
+         */
         fun update(ctx: Context, text: String, percent: Int,
                    title: String? = null, cancelLabel: String? = null) {
+            title?.let { currentTitle = it }
+            cancelLabel?.let { currentCancelLabel = it }
             val now = System.currentTimeMillis()
-            if (now - lastUpdateAt < 1000) return
+            val p = percent.coerceIn(0, 100)
+            if (now - lastUpdateAt < 500 && kotlin.math.abs(p - lastPercent) < 1
+                && p != 0 && p != 100) return
             lastUpdateAt = now
+            lastPercent = p
             runCatching {
-                ctx.startService(Intent(ctx, BackupService::class.java)
-                    .putExtra(EXTRA_TEXT, text).putExtra(EXTRA_PERCENT, percent)
-                    .apply {
-                        title?.let { putExtra(EXTRA_TITLE, it) }
-                        cancelLabel?.let { putExtra(EXTRA_CANCEL_LABEL, it) }
-                    })
+                ctx.getSystemService(NotificationManager::class.java)
+                    .notify(NOTIF_ID, buildNotification(ctx, text, p))
             }
         }
 
