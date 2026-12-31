@@ -139,13 +139,84 @@ object BackupManager {
         return skipped
     }
 
+    /**
+     * 索引缺失时从最新本地备份包的 manifest 重建索引（旧版加密备份没存索引）。
+     * 加密包用本次备份密码解密（须同密码）；失败返回空索引，本次全量。
+     */
+    private fun rebuildIndex(ctx: Context, sel: BackupSelection): Pair<String, Map<String, String>> {
+        return runCatching {
+            // 找最新备份包：SAF 位置与 Download/HuxiaoBackup 按文件名时间戳取最新
+            var bestName = ""; var bestUri: android.net.Uri? = null
+            sel.destTreeUri?.let { tree ->
+                DocumentFile.fromTreeUri(ctx, tree)?.listFiles()?.forEach { f ->
+                    val n = f.name ?: ""
+                    if (f.isFile && n.startsWith("huxiao-backup-") &&
+                        (n.endsWith(".zip") || n.endsWith(".zip.enc")) && n > bestName) {
+                        bestName = n; bestUri = f.uri
+                    }
+                }
+            }
+            val base = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            ctx.contentResolver.query(base,
+                arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME),
+                "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? OR ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
+                arrayOf("huxiao-backup-%.zip", "huxiao-backup-%.zip.enc"),
+                "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { c ->
+                while (c.moveToNext()) {
+                    val n = c.getString(1)
+                    if (n > bestName) {
+                        bestName = n
+                        bestUri = android.content.ContentUris.withAppendedId(base, c.getLong(0))
+                    }
+                }
+            }
+            val uri = bestUri ?: return "" to emptyMap()
+            val tmpIn = File(ctx.cacheDir, "index_rebuild_in.tmp")
+            val tmpZip = File(ctx.cacheDir, "index_rebuild.zip")
+            try {
+                ctx.contentResolver.openInputStream(uri)?.use { ins ->
+                    tmpIn.outputStream().buffered(262144).use { ins.copyTo(it, 262144) }
+                } ?: return "" to emptyMap()
+                if (CryptoUtil.isEncrypted(tmpIn)) {
+                    val pwd = sel.encryptPassword
+                    if (pwd == null || pwd.isEmpty()) return "" to emptyMap()
+                    CryptoUtil.decryptFile(tmpIn, tmpZip, pwd.copyOf())
+                } else tmpIn.copyTo(tmpZip, overwrite = true)
+                val manifestText = java.util.zip.ZipFile(tmpZip).use { zf ->
+                    val e = zf.getEntry("manifest.json") ?: return "" to emptyMap()
+                    zf.getInputStream(e).bufferedReader().readText()
+                }
+                val items = JSONObject(manifestText).optJSONArray("items") ?: JSONArray()
+                val map = mutableMapOf<String, String>()
+                for (i in 0 until items.length()) {
+                    val item = items.getJSONObject(i)
+                    val type = item.optString("type")
+                    if (type != "apk" && type != "media") continue
+                    val entries = item.optJSONArray("entries") ?: continue
+                    for (j in 0 until entries.length()) {
+                        val e = entries.getJSONObject(j)
+                        val path = e.optString("path"); val sha = e.optString("sha256")
+                        if (path.isNotEmpty() && sha.isNotEmpty()) map[path] = sha
+                    }
+                }
+                if (map.isEmpty()) "" to emptyMap() else bestName to map
+            } finally { tmpIn.delete(); tmpZip.delete() }
+        }.getOrDefault("" to emptyMap())
+    }
+
     /** 在 cacheDir/backup/<ts> 打包，再写入备份位置（SAF 目录或 Download/HuxiaoBackup） */
     suspend fun runBackup(ctx: Context, engine: BackupEngine, sel: BackupSelection,
                   onProgress: (text: String, percent: Int) -> Unit): BackupOutcome {
         val encrypt = sel.encryptPassword != null && sel.encryptPassword.isNotEmpty()
         // 加密包也可增量：恢复时用本次输入的密码解密基础包拼齐（基础包须同密码）
         val wantIncremental = sel.incremental
-        val (indexBase, index) = if (wantIncremental) loadIndex(ctx) else "" to emptyMap()
+        var (indexBase, index) = if (wantIncremental) loadIndex(ctx) else "" to emptyMap()
+        if (wantIncremental && index.isEmpty()) {
+            // 旧版加密备份没存索引：从最新本地备份包 manifest 重建，最新包直接作基础包
+            onProgress("正在从上次备份包重建增量索引…", 0)
+            val rebuilt = rebuildIndex(ctx, sel)
+            indexBase = rebuilt.first; index = rebuilt.second
+        }
         val incremental = wantIncremental && index.isNotEmpty() && indexBase.isNotEmpty()
 
         val categoryCount = listOf(sel.includeApk, sel.includeContacts,
