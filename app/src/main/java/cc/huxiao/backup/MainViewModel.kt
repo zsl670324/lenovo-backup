@@ -1061,6 +1061,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    var localDeleteText by mutableStateOf("")
+
+    /** 手动删除本地备份包（上传服务端后腾空间）；只删本地文件，不动网盘副本 */
+    fun deleteLocalBackup(b: RecentBackup) {
+        if (busy || restoreBusy || restoreOpening || manualUploadBusy) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<android.app.Application>()
+            val ok = runCatching {
+                val doc = androidx.documentfile.provider.DocumentFile.fromSingleUri(ctx, b.uri)
+                if (doc != null && doc.exists() && doc.delete()) true
+                else ctx.contentResolver.delete(b.uri, null, null) > 0
+            }.getOrDefault(false)
+            localDeleteText = if (ok) "已删除本地备份 ${b.name}（${b.size}），网盘副本不受影响"
+                else "删除失败：${b.name}，请在文件管理器里手动删除"
+            loadRecentBackups()
+        }
+    }
+
     fun loadRecentBackups() {
         viewModelScope.launch(Dispatchers.IO) {
             val local = queryRecentBackups(getApplication(), lastBackupName, lastBackupMillis)

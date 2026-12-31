@@ -27,6 +27,7 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
     val error = vm.restoreError
     val opening = vm.restoreOpening
     val recent = vm.recentBackups
+    var pendingDelete by remember { mutableStateOf<cc.huxiao.backup.RecentBackup?>(null) }
 
     val zipLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.openRestorePackage(uri) }
@@ -68,10 +69,30 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                         enabled = !vm.manualUploadBusy && !opening && !vm.restoreBusy) {
                         Icon(Icons.Filled.CloudUpload, "手动上传此备份到网盘")
                     }
+                    IconButton(onClick = { pendingDelete = b },
+                        enabled = !vm.manualUploadBusy && !opening && !vm.restoreBusy && !vm.busy) {
+                        Icon(Icons.Filled.Delete, "删除本地备份")
+                    }
                     GradientPill("恢复", { vm.openRestorePackage(b.uri) },
                         enabled = !opening && !vm.restoreBusy)
                 }
             }
+        }
+        if (vm.localDeleteText.isNotEmpty())
+            Text(vm.localDeleteText, color = TextSub, style = MaterialTheme.typography.bodySmall)
+        pendingDelete?.let { b ->
+            AlertDialog(onDismissRequest = { pendingDelete = null },
+                title = { Text("删除本地备份？") },
+                text = { Text("${b.name}（${b.size}）将从本机删除，网盘上的副本不受影响。" +
+                    "注意：若它是增量备份的基础包，删掉后后续增量包将无法拼齐恢复。") },
+                confirmButton = {
+                    TextButton(onClick = { vm.deleteLocalBackup(b); pendingDelete = null }) {
+                        Text("删除")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingDelete = null }) { Text("取消") }
+                })
         }
         OutlinedButton(onClick = {
             zipLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
