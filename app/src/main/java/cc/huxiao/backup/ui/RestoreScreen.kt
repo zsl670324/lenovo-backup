@@ -30,6 +30,9 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
 
     val zipLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.openRestorePackage(uri) }
+    // 手动上传本地备份：选任意本地 .zip/.zip.enc，上传前逐个已配置目标查重
+    val uploadLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.manualUpload(uri) }
 
     LaunchedEffect(vm.busy) { vm.loadRecentBackups(); vm.refreshShizuku(); vm.refreshCacheSize() }
 
@@ -60,6 +63,10 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                         Text(b.time)
                         Text(b.name, color = TextSub, style = MaterialTheme.typography.bodySmall)
                         Text(b.size, color = TextSub, style = MaterialTheme.typography.bodySmall)
+                    }
+                    IconButton(onClick = { vm.manualUpload(b.uri) },
+                        enabled = !vm.manualUploadBusy && !opening && !vm.restoreBusy) {
+                        Icon(Icons.Filled.CloudUpload, "手动上传此备份到网盘")
                     }
                     GradientPill("恢复", { vm.openRestorePackage(b.uri) },
                         enabled = !opening && !vm.restoreBusy)
@@ -101,6 +108,72 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                 },
                 dismissButton = {
                     TextButton(onClick = { vm.pendingDecryptUri = null }) { Text("取消") }
+                })
+        }
+        // 手动上传本地备份：已备份好的文件补传到已配置网盘，上传前查重
+        Column(Modifier.fillMaxWidth().glass().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconTile(Icons.Filled.CloudUpload, Cyan)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text("手动上传本地备份", style = MaterialTheme.typography.titleMedium)
+                    Text("传到已配置的 WebDAV/SMB/S3；服务端已有相同文件自动跳过，" +
+                        "同名不同大小会先问你。备份记录每项右侧也可直接上传",
+                        color = TextSub, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            OutlinedButton(onClick = {
+                uploadLauncher.launch(arrayOf("application/zip",
+                    "application/octet-stream", "*/*"))
+            }, enabled = !vm.manualUploadBusy && !opening && !vm.restoreBusy,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                Icon(Icons.Filled.UploadFile, null)
+                Spacer(Modifier.width(8.dp))
+                Text(if (vm.manualUploadBusy) "处理中…" else "选择本地备份文件上传")
+            }
+            if (vm.manualUploadBusy) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${vm.manualUploadPercent}%",
+                        style = MaterialTheme.typography.headlineMedium, color = Primary)
+                    Spacer(Modifier.width(12.dp))
+                    Text(vm.manualUploadText, color = TextSub,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = { vm.cancelManualUpload() }) { Text("取消") }
+                }
+                LinearProgressIndicator(progress = vm.manualUploadPercent / 100f,
+                    modifier = Modifier.fillMaxWidth())
+            }
+            if (vm.manualUploadResult.isNotEmpty())
+                Text(vm.manualUploadResult, style = MaterialTheme.typography.bodySmall,
+                    color = TextSub)
+        }
+        // 手动上传冲突：服务端同名不同大小，覆盖/跳过/取消
+        if (vm.manualConflicts.isNotEmpty()) {
+            AlertDialog(onDismissRequest = { vm.resolveManualConflicts(null) },
+                title = { Text("服务端已有同名文件") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        vm.manualConflicts.forEach { Text(it) }
+                        Text("覆盖会用本地文件替换服务端文件；跳过则保留服务端文件，" +
+                            "其余目标照常上传。", color = TextSub,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { vm.resolveManualConflicts(true) }) {
+                        Text("覆盖服务端文件")
+                    }
+                },
+                dismissButton = {
+                    Row {
+                        TextButton(onClick = { vm.resolveManualConflicts(false) }) {
+                            Text("跳过冲突项")
+                        }
+                        TextButton(onClick = { vm.resolveManualConflicts(null) }) {
+                            Text("取消")
+                        }
+                    }
                 })
         }
         // WebDAV 恢复：列出远程备份包，下载后打开
