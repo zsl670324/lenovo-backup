@@ -143,8 +143,8 @@ object BackupManager {
     suspend fun runBackup(ctx: Context, engine: BackupEngine, sel: BackupSelection,
                   onProgress: (text: String, percent: Int) -> Unit): BackupOutcome {
         val encrypt = sel.encryptPassword != null && sel.encryptPassword.isNotEmpty()
-        // 加密包无法作增量基础包自动拼齐（需密码），加密时强制全量
-        val wantIncremental = sel.incremental && !encrypt
+        // 加密包也可增量：恢复时用本次输入的密码解密基础包拼齐（基础包须同密码）
+        val wantIncremental = sel.incremental
         val (indexBase, index) = if (wantIncremental) loadIndex(ctx) else "" to emptyMap()
         val incremental = wantIncremental && index.isNotEmpty() && indexBase.isNotEmpty()
 
@@ -222,7 +222,7 @@ object BackupManager {
 
         val manifest = JSONObject()
             .put("app", "虎啸备份")
-            .put("app_version", "1.5.6")
+            .put("app_version", "1.5.7")
             .put("backup_mode", engine.mode.name)
             .put("created_at", ts)
             .put("incremental", incremental)
@@ -282,8 +282,7 @@ object BackupManager {
         completedSteps++
 
         var extraNote = ""
-        if (sel.incremental && encrypt) extraNote += "加密包为全量备份（增量已自动关闭）；"
-        if (sel.incremental && !encrypt && !incremental)
+        if (sel.incremental && !incremental)
             extraNote += "无上次备份索引，本次为全量，下次起可增量；"
         if (incremental) extraNote += "增量备份：跳过 $skippedCount 个未变文件，基础包 $indexBase 请勿删除；"
 
@@ -340,8 +339,8 @@ object BackupManager {
             completedSteps++
         }
 
-        // 成功后更新增量索引（加密包不作基础包，不更新）
-        if (!encrypt) saveIndex(ctx, name, items)
+        // 成功后更新增量索引（加密包也可作基础包，恢复时同密码解密拼齐）
+        saveIndex(ctx, name, items)
         report("备份完成")
         return BackupOutcome(name, size, sha, items, completedAt, extraNote.trimEnd('；'))
         } finally {

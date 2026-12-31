@@ -49,6 +49,7 @@ object RestoreManager {
         }
         // 打开新包前清理上次恢复残留；restore 目录在恢复后保留（APK 逐个安装要用），下次开包时清
         val dir = File(ctx.cacheDir, "restore").apply { deleteRecursively(); mkdirs() }
+        val basePassword = password?.copyOf() // 增量基础包加密时用同一密码解密拼齐
         val tmpZip = File(ctx.cacheDir, "restore_in.zip")
         val tmpEnc = File(ctx.cacheDir, "restore_in.zip.enc")
         try {
@@ -118,7 +119,11 @@ object RestoreManager {
         val obj = JSONObject(mf.readText())
         val arr = obj.getJSONArray("items")
         val items = (0 until arr.length()).map { ItemManifest.fromJson(arr.getJSONObject(it)) }
-        if (obj.optBoolean("incremental")) resolveIncremental(ctx, dir, obj, items)
+        try {
+            if (obj.optBoolean("incremental"))
+                resolveIncremental(ctx, dir, obj, items, password = basePassword,
+                    onProgress = onProgress, isCancelled = isCancelled)
+        } finally { basePassword?.fill('\u0000') }
         return BackupPackage(dir, obj, items)
     }
 
@@ -130,7 +135,10 @@ object RestoreManager {
      */
     private fun resolveIncremental(ctx: Context, dir: File, manifest: JSONObject,
                                    items: List<ItemManifest>, depth: Int = 0,
-                                   visited: MutableSet<String> = mutableSetOf()) {
+                                   visited: MutableSet<String> = mutableSetOf(),
+                                   password: CharArray? = null,
+                                   onProgress: ((text: String, percent: Int) -> Unit)? = null,
+                                   isCancelled: (() -> Boolean)? = null) {
         if (depth > 10) return
         val baseName = manifest.optString("base_backup")
         if (baseName.isEmpty() || !visited.add(baseName)) return
@@ -145,8 +153,17 @@ object RestoreManager {
             }
         }
         if (missing.isEmpty()) return
-        val baseZip = findBasePackage(ctx, baseName) ?: return
+        val foundBase = findBasePackage(ctx, baseName) ?: return
+        var baseZip = foundBase
         try {
+            if (CryptoUtil.isEncrypted(foundBase)) {
+                if (password == null || password.isEmpty()) return
+                onProgress?.invoke("正在解密增量基础包…", 100)
+                val plain = File(ctx.cacheDir, "restore_base_plain.zip")
+                CryptoUtil.decryptFile(foundBase, plain, password.copyOf(),
+                    isCancelled = isCancelled)
+                baseZip = plain
+            }
             java.util.zip.ZipFile(baseZip).use { zf ->
                 for (path in missing) {
                     val entry = zf.getEntry(path) ?: continue
@@ -162,12 +179,14 @@ object RestoreManager {
                     val baseManifest = JSONObject(
                         zf.getInputStream(baseManifestEntry).bufferedReader().readText())
                     if (baseManifest.optBoolean("incremental")) {
-                        resolveIncremental(ctx, dir, baseManifest, items, depth + 1, visited)
+                        resolveIncremental(ctx, dir, baseManifest, items, depth + 1, visited,
+                            password, onProgress, isCancelled)
                     }
                 }
             }
-        } catch (e: Exception) { /* 基础包损坏/加密：条目保持缺失，恢复时报失败 */ }
-        finally { baseZip.delete() }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (e: Exception) { /* 基础包损坏/密码不同：条目保持缺失，恢复时报失败 */ }
+        finally { foundBase.delete(); if (baseZip !== foundBase) baseZip.delete() }
     }
 
     /** 按文件名找基础包并拷到缓存临时文件；找不到返回 null */
@@ -215,6 +234,7 @@ object RestoreManager {
         File(ctx.cacheDir, "restore_in.zip"),
         File(ctx.cacheDir, "restore_in.zip.enc"),
         File(ctx.cacheDir, "restore_base.zip"),
+        File(ctx.cacheDir, "restore_base_plain.zip"),
         File(ctx.cacheDir, "webdav_download"),
         File(ctx.cacheDir, "smb_download"),
         File(ctx.cacheDir, "s3_download"),

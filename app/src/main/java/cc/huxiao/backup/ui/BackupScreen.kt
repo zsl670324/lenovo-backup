@@ -132,7 +132,7 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
                 Column(Modifier.fillMaxWidth().glass().padding(8.dp)) {
                     Text("备份方式", Modifier.padding(8.dp), style = MaterialTheme.typography.titleMedium)
                     CheckRow("增量备份（跳过未变文件）", Icons.Filled.History, Secondary, vm.incremental) { vm.incremental = it }
-                    if (vm.incremental) Text("与上次备份相同的文件不重复打包，恢复时从基础包拼齐，基础包请勿删除；仍需读取文件算哈希，省包体积不省时间。加密时自动全量。",
+                    if (vm.incremental) Text("与上次备份相同的文件不重复打包，恢复时从基础包拼齐，基础包请勿删除；仍需读取文件算哈希，省包体积不省时间。加密增量恢复时基础包须与本次同密码。",
                         Modifier.padding(start = 16.dp, end = 16.dp), color = TextSub,
                         style = MaterialTheme.typography.bodySmall)
                     CheckRow("加密备份包（AES-256）", Icons.Filled.Lock, Primary, vm.encryptEnabled) { vm.encryptEnabled = it }
@@ -237,7 +237,7 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
             if (vm.includeCalendar) add("日历")
             if (vm.includeSettings) add("系统设置")
             if (vm.includeLauncher) add("桌面清单")
-            if (vm.incremental && !vm.encryptEnabled) add("增量")
+            if (vm.incremental) add("增量")
             if (vm.encryptEnabled) add("加密")
             if (vm.includeAppData) add("应用数据")
             add("应用 ${vm.selectedPkgs.size} 个")
