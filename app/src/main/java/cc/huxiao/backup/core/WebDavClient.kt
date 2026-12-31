@@ -30,7 +30,7 @@ class WebDavClient(baseUrl: String, private val user: String, private val passwo
         conn.connectTimeout = 20_000
         conn.readTimeout = 60_000
         conn.setRequestProperty("Authorization", authHeader())
-        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.5.3")
+        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.5.4")
         return conn
     }
 
@@ -86,6 +86,26 @@ class WebDavClient(baseUrl: String, private val user: String, private val passwo
             out += RemoteFile(name, href, size)
         }
         return out.sortedByDescending { it.name }
+    }
+
+    /**
+     * 手动上传查重：远程同名文件大小。null = 不存在（404）；
+     * 其他错误抛异常，如实报告，不误判为不存在。
+     */
+    fun remoteFileSize(remoteName: String): Long? {
+        val conn = open(base + encodePath(remoteName), "PROPFIND")
+        conn.setRequestProperty("Depth", "0")
+        val code = conn.responseCode
+        if (code == 404) { conn.disconnect(); return null }
+        if (code !in 200..299) {
+            conn.disconnect()
+            throw IllegalStateException("WebDAV 查重失败：服务器返回 $code")
+        }
+        val xml = conn.inputStream.bufferedReader(Charsets.UTF_8).readText()
+        conn.disconnect()
+        return Regex("(?is)<(?:\\w+:)?getcontentlength>(\\d+)</(?:\\w+:)?getcontentlength>")
+            .find(xml)?.groupValues?.get(1)?.toLongOrNull()
+            ?: throw IllegalStateException("WebDAV 查重失败：响应无文件大小")
     }
 
     /** 远程文件实际大小（PROPFIND），不存在/失败返回 -1 */
