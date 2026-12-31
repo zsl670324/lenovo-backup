@@ -17,10 +17,23 @@ import java.util.concurrent.TimeUnit
 
 /**
  * SMB2/3 客户端（smbj 0.15.0，Apache-2.0），兼容 Windows 11 共享文件夹。
- * 大文件流式上传/下载（64KB 缓冲恒定），10GB+ 不整文件入内存。
- * 密码只用于认证，不写日志。
+ * 大文件流式上传/下载，10GB+ 不整文件入内存。密码只用于认证，不写日志。
+ *
+ * v1.5.5 提速：旧版 64KB 同步写逐块等服务端确认，内网实测只有约
+ * 40Mbps（被往返延迟卡住）。改为 1MB 分块 + writeAsync 最多 8 个请求在途
+ * 流水线（smbj 内部再按协商 maxWriteSize 与配置 bufferSize 取小切分），
+ * 下载缓冲同步加大到 1MB。
+ * 断点语义不变且更严：只按顺序确认的连续水位（watermark）记进度，
+ * 水位持久化到 TransferState 的 confirmed 字段；失败/取消先排空在途
+ * 请求再 setLength 截断到水位，进程被杀后恢复也以 min(confirmed,
+ * 远程大小) 为准并截断，流水线乱序落盘的空洞不会被误认已传。
  */
 class SmbClient(private val cfg: SmbConfigData) {
+
+    private companion object {
+        const val CHUNK = 1024 * 1024       // 单块 1MB
+        const val MAX_IN_FLIGHT = 8         // 最多 8 个写请求在途（约 8MB 缓冲）
+    }
 
     data class RemoteFile(val name: String, val size: Long)
 
@@ -32,7 +45,10 @@ class SmbClient(private val cfg: SmbConfigData) {
     /** 连接+认证+打开共享，执行 block 后逐层关闭；异常转中文明确报错 */
     private fun <T> withShare(block: (DiskShare) -> T): T {
         val config = SmbConfig.builder()
-            .withTimeout(30, TimeUnit.SECONDS)
+            // 读写缓冲 1MB（smbj 默认亦 1MB，显式写明；实际单请求大小
+            // 取 min(此值, 协商 maxRead/maxWriteSize)）
+            .withBufferSize(1024 * 1024)
+            .withTimeout(60, TimeUnit.SECONDS)
             .withSoTimeout(60_000)
             .build()
         val client = SMBClient(config)
@@ -103,10 +119,12 @@ class SmbClient(private val cfg: SmbConfigData) {
     }
 
     /**
-     * 上传文件（流式）。v1.5.0 断点续传：远程同名文件已有部分且本地记录
-     * 匹配（同名同总大小）时，用 smbj File.write(buf, offset, 0, len)
-     * 随机写从远程实际大小处续传；否则 FILE_OVERWRITE_IF 全量写。
-     * 失败保留远程部分文件与本地记录，下次自动续。
+     * 上传文件（流式流水线）。断点续传：远程同名文件已有部分且本地记录
+     * 匹配（同名同总大小）时，从已确认连续水位续传——水位取
+     * min(TransferState.confirmed, 远程实际大小)，旧版无 confirmed 的
+     * 记录按旧语义以远程大小为准；续传前 setLength 截断到水位，清除
+     * 流水线乱序落盘可能留下的空洞。否则 FILE_OVERWRITE_IF 全量写。
+     * 失败/取消保留远程已确认部分与本地记录，下次自动续。
      */
     fun upload(file: File, remoteName: String,
                isCancelled: (() -> Boolean)? = null,
@@ -116,8 +134,9 @@ class SmbClient(private val cfg: SmbConfigData) {
         val state = TransferState.load(resumeFile)?.takeIf {
             it.optString("name") == remoteName && it.optLong("size") == total
         }
-        TransferState.save(resumeFile, JSONObject()
-            .put("name", remoteName).put("size", total))
+        val confirmed = state?.optLong("confirmed", -1L) ?: -1L
+        fun saveState(watermark: Long) = TransferState.save(resumeFile, JSONObject()
+            .put("name", remoteName).put("size", total).put("confirmed", watermark))
         withShare { share ->
             ensureSubDir(share)
             val path = remotePath(remoteName)
@@ -126,33 +145,100 @@ class SmbClient(private val cfg: SmbConfigData) {
                 val remoteSize = runCatching {
                     share.getFileInformation(path).standardInformation.endOfFile
                 }.getOrDefault(0L)
-                if (remoteSize in 1 until total) offset = remoteSize
-                else if (remoteSize == total) {
-                    TransferState.clear(resumeFile); onProgress(100); return@withShare
+                offset = when {
+                    remoteSize == total && (confirmed < 0 || confirmed >= total) -> {
+                        TransferState.clear(resumeFile); onProgress(100); return@withShare
+                    }
+                    confirmed in 0..total -> minOf(confirmed, remoteSize)
+                    remoteSize in 1 until total -> remoteSize
+                    else -> 0L
                 }
             }
+            saveState(offset)
             val disposition = if (offset > 0)
                 SMB2CreateDisposition.FILE_OPEN_IF
             else SMB2CreateDisposition.FILE_OVERWRITE_IF
             share.openFile(path,
                 EnumSet.of(AccessMask.GENERIC_WRITE), null, SMB2ShareAccess.ALL,
                 disposition, null).use { remote ->
-                var sent = offset
+                if (offset > 0) runCatching { remote.setLength(offset) }
+                var watermark = offset
                 var lastPercent = -1
-                RandomAccessFile(file, "r").use { raf ->
-                    raf.seek(offset)
-                    val buf = ByteArray(65536)
-                    while (sent < total) {
+                var lastSaved = offset
+                fun reportProgress() {
+                    val p = (watermark * 100 / total.coerceAtLeast(1)).toInt()
+                    if (p != lastPercent) { lastPercent = p; onProgress(p) }
+                    if (watermark - lastSaved >= 4L * 1024 * 1024) {
+                        lastSaved = watermark; saveState(watermark)
+                    }
+                }
+                // 在途队列：(文件偏移, 长度, 缓冲, Future)，按派发顺序确认
+                data class Pending(val off: Long, val len: Int, val buf: ByteArray,
+                                   val fut: java.util.concurrent.Future<Long>)
+                val queue = ArrayDeque<Pending>()
+                val pool = ArrayDeque<ByteArray>()
+                fun confirmHead() {
+                    val head = queue.first()
+                    var written = -1L
+                    val deadline = System.currentTimeMillis() + 120_000
+                    while (true) {
                         if (isCancelled?.invoke() == true)
                             throw kotlinx.coroutines.CancellationException("已取消")
-                        val n = raf.read(buf, 0,
-                            minOf(buf.size.toLong(), total - sent).toInt())
-                        if (n < 0) break
-                        remote.write(buf, sent, 0, n)
-                        sent += n
-                        val p = (sent * 100 / total.coerceAtLeast(1)).toInt()
-                        if (p != lastPercent) { lastPercent = p; onProgress(p) }
+                        try {
+                            written = head.fut.get(1, TimeUnit.SECONDS); break
+                        } catch (e: java.util.concurrent.TimeoutException) {
+                            if (System.currentTimeMillis() > deadline) throw e
+                        } catch (e: java.util.concurrent.ExecutionException) {
+                            throw (e.cause as? Exception) ?: e
+                        }
                     }
+                    queue.removeFirst()
+                    if (pool.size < MAX_IN_FLIGHT) pool.addLast(head.buf)
+                    if (written != head.len.toLong()) throw IllegalStateException(
+                        "SMB 写入字节数不一致：$written/${head.len}（断点已保留，下次自动续传）")
+                    watermark = head.off + head.len
+                    reportProgress()
+                }
+                try {
+                    RandomAccessFile(file, "r").use { raf ->
+                        raf.seek(offset)
+                        var next = offset
+                        while (next < total) {
+                            if (isCancelled?.invoke() == true)
+                                throw kotlinx.coroutines.CancellationException("已取消")
+                            val len = minOf(CHUNK.toLong(), total - next).toInt()
+                            val buf = pool.removeFirstOrNull() ?: ByteArray(CHUNK)
+                            var read = 0
+                            while (read < len) {
+                                val n = raf.read(buf, read, len - read)
+                                if (n < 0) throw IllegalStateException(
+                                    "本地文件读取中断：$next/$total")
+                                read += n
+                            }
+                            queue.addLast(Pending(next, len, buf,
+                                remote.writeAsync(buf, next, 0, len)))
+                            next += len
+                            if (queue.size >= MAX_IN_FLIGHT) confirmHead()
+                        }
+                        while (queue.isNotEmpty()) confirmHead()
+                    }
+                } catch (e: Throwable) {
+                    // 先排空在途请求（结果不计入水位），再截断到水位，
+                    // 保证远程大小 == 已确认连续字节，恢复不会跳过空洞
+                    // 排空总时限 15 秒；排不空也不怕：confirmed 水位已落盘，
+                    // 下次恢复会截断到水位，迟到写入的空洞不会被误认
+                    var drained = true
+                    val drainDeadline = System.currentTimeMillis() + 15_000
+                    for (p in queue) {
+                        val remain = drainDeadline - System.currentTimeMillis()
+                        if (remain <= 0 ||
+                            runCatching { p.fut.get(remain, TimeUnit.MILLISECONDS) }.isFailure)
+                            drained = false
+                    }
+                    queue.clear()
+                    saveState(watermark)
+                    if (drained) runCatching { remote.setLength(watermark) }
+                    throw e
                 }
             }
             val finalSize = runCatching {
@@ -196,7 +282,7 @@ class SmbClient(private val cfg: SmbConfigData) {
                 var lastPercent = -1
                 remoteFile.inputStream.use { ins ->
                     var toSkip = offset
-                    val skipBuf = ByteArray(65536)
+                    val skipBuf = ByteArray(CHUNK)
                     while (toSkip > 0) {
                         if (isCancelled?.invoke() == true)
                             throw kotlinx.coroutines.CancellationException("已取消")
@@ -209,8 +295,8 @@ class SmbClient(private val cfg: SmbConfigData) {
                         offset = 0; got = 0
                         throw IllegalStateException("SMB 远程文件大小异常，请重试下载")
                     }
-                    java.io.FileOutputStream(dest, offset > 0).buffered().use { out ->
-                        val buf = ByteArray(65536)
+                    java.io.FileOutputStream(dest, offset > 0).buffered(CHUNK).use { out ->
+                        val buf = ByteArray(CHUNK)
                         while (true) {
                             if (isCancelled?.invoke() == true)
                                 throw kotlinx.coroutines.CancellationException("已取消")

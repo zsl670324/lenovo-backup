@@ -245,8 +245,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.5.4"
-        } catch (e: Exception) { "1.5.4" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.5.5"
+        } catch (e: Exception) { "1.5.5" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
