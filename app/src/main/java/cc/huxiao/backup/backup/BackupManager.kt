@@ -86,7 +86,7 @@ object BackupManager {
     /** 上次备份索引：path -> sha256（仅 apk/media 大文件），增量比对用 */
     private fun loadIndex(ctx: Context): Pair<String, Map<String, String>> {
         val f = File(ctx.filesDir, INDEX_FILE)
-        if (!f.exists()) return "" to emptyMap()
+        if (!f.exists()) return "" to emptyMap<String, String>()
         return runCatching {
             val o = JSONObject(f.readText())
             val entries = o.optJSONObject("entries") ?: JSONObject()
@@ -94,7 +94,7 @@ object BackupManager {
             val keys = entries.keys()
             while (keys.hasNext()) { val k = keys.next(); map[k] = entries.optString(k) }
             o.optString("base_name") to map
-        }.getOrDefault("" to emptyMap())
+        }.getOrDefault("" to emptyMap<String, String>())
     }
 
     private fun saveIndex(ctx: Context, baseName: String, items: List<ItemManifest>) {
@@ -170,20 +170,20 @@ object BackupManager {
                     }
                 }
             }
-            val uri = bestUri ?: return "" to emptyMap()
+            val uri = bestUri ?: return "" to emptyMap<String, String>()
             val tmpIn = File(ctx.cacheDir, "index_rebuild_in.tmp")
             val tmpZip = File(ctx.cacheDir, "index_rebuild.zip")
             try {
                 ctx.contentResolver.openInputStream(uri)?.use { ins ->
                     tmpIn.outputStream().buffered(262144).use { ins.copyTo(it, 262144) }
-                } ?: return "" to emptyMap()
+                } ?: return "" to emptyMap<String, String>()
                 if (CryptoUtil.isEncrypted(tmpIn)) {
                     val pwd = sel.encryptPassword
-                    if (pwd == null || pwd.isEmpty()) return "" to emptyMap()
+                    if (pwd == null || pwd.isEmpty()) return "" to emptyMap<String, String>()
                     CryptoUtil.decryptFile(tmpIn, tmpZip, pwd.copyOf())
                 } else tmpIn.copyTo(tmpZip, overwrite = true)
                 val manifestText = java.util.zip.ZipFile(tmpZip).use { zf ->
-                    val e = zf.getEntry("manifest.json") ?: return "" to emptyMap()
+                    val e = zf.getEntry("manifest.json") ?: return "" to emptyMap<String, String>()
                     zf.getInputStream(e).bufferedReader().readText()
                 }
                 val items = JSONObject(manifestText).optJSONArray("items") ?: JSONArray()
@@ -199,9 +199,9 @@ object BackupManager {
                         if (path.isNotEmpty() && sha.isNotEmpty()) map[path] = sha
                     }
                 }
-                if (map.isEmpty()) "" to emptyMap() else bestName to map
+                if (map.isEmpty()) "" to emptyMap<String, String>() else bestName to map
             } finally { tmpIn.delete(); tmpZip.delete() }
-        }.getOrDefault("" to emptyMap())
+        }.getOrDefault("" to emptyMap<String, String>())
     }
 
     /** 在 cacheDir/backup/<ts> 打包，再写入备份位置（SAF 目录或 Download/HuxiaoBackup） */
