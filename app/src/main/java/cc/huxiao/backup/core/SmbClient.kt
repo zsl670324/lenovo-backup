@@ -95,6 +95,13 @@ class SmbClient(private val cfg: SmbConfigData) {
         }.sortedByDescending { it.name }
     }
 
+    /** 手动上传查重：远程同名文件大小，null = 不存在；错误抛异常如实报告 */
+    fun remoteFileSize(remoteName: String): Long? = withShare { share ->
+        val path = remotePath(remoteName)
+        if (!share.fileExists(path)) null
+        else share.getFileInformation(path).standardInformation.endOfFile
+    }
+
     /**
      * 上传文件（流式）。v1.5.0 断点续传：远程同名文件已有部分且本地记录
      * 匹配（同名同总大小）时，用 smbj File.write(buf, offset, 0, len)
