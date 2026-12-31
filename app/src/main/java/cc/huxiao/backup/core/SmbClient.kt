@@ -3,6 +3,7 @@ package cc.huxiao.backup.core
 import com.hierynomus.msdtyp.AccessMask
 import com.hierynomus.msfscc.FileAttributes
 import com.hierynomus.mssmb2.SMB2CreateDisposition
+import com.hierynomus.mssmb2.SMB2Dialect
 import com.hierynomus.mssmb2.SMB2ShareAccess
 import com.hierynomus.mssmb2.SMBApiException
 import com.hierynomus.smbj.SMBClient
@@ -20,9 +21,17 @@ import java.util.concurrent.TimeUnit
  * 大文件流式上传/下载，10GB+ 不整文件入内存。密码只用于认证，不写日志。
  *
  * v1.5.5 提速：旧版 64KB 同步写逐块等服务端确认，内网实测只有约
- * 40Mbps（被往返延迟卡住）。改为 1MB 分块 + writeAsync 最多 8 个请求在途
- * 流水线（smbj 内部再按协商 maxWriteSize 与配置 bufferSize 取小切分），
- * 下载缓冲同步加大到 1MB。
+ * 40Mbps。根因是 smbj 默认 signingEnabled=true，每包做 SMB 签名，
+ * Android/Java 软件算 AES-CMAC 极慢（上游 issue #862 实测约 6MB/s，
+ * 关签名后 25-26MB/s）。用户明确要求内网场景关签名：方言限制
+ * SMB 2.1（smbj build() 校验 SMB3.x 不允许关签名）+ 关签名/加密。
+ * 代价：无 SMB3 签名/加密保护，只适合可信局域网；服务端若强制
+ * 签名（RequireSecuritySignature=True）将连不上。
+ * 另改为 2MB 分块 + writeAsync 最多 8 个请求在途流水线（缓冲池
+ * 约 16MB，smbj 内部再按协商 maxWriteSize 与配置 bufferSize 取小
+ * 切分），下载缓冲同步加大到 2MB。未用 AsyncDirectTcpTransportFactory：
+ * 上游 issue #921 报告其在 Android 写失败时会在通道线程抛未捕获
+ * IllegalStateException 直接崩 App，收益不抵风险，保留默认传输。
  * 断点语义不变且更严：只按顺序确认的连续水位（watermark）记进度，
  * 水位持久化到 TransferState 的 confirmed 字段；失败/取消先排空在途
  * 请求再 setLength 截断到水位，进程被杀后恢复也以 min(confirmed,
@@ -31,8 +40,8 @@ import java.util.concurrent.TimeUnit
 class SmbClient(private val cfg: SmbConfigData) {
 
     private companion object {
-        const val CHUNK = 1024 * 1024       // 单块 1MB
-        const val MAX_IN_FLIGHT = 8         // 最多 8 个写请求在途（约 8MB 缓冲）
+        const val CHUNK = 2 * 1024 * 1024   // 单块 2MB（8 在途缓冲池约 16MB，防 OOM 不用 4MB）
+        const val MAX_IN_FLIGHT = 8         // 最多 8 个写请求在途
     }
 
     data class RemoteFile(val name: String, val size: Long)
@@ -45,9 +54,15 @@ class SmbClient(private val cfg: SmbConfigData) {
     /** 连接+认证+打开共享，执行 block 后逐层关闭；异常转中文明确报错 */
     private fun <T> withShare(block: (DiskShare) -> T): T {
         val config = SmbConfig.builder()
-            // 读写缓冲 1MB（smbj 默认亦 1MB，显式写明；实际单请求大小
-            // 取 min(此值, 协商 maxRead/maxWriteSize)）
-            .withBufferSize(1024 * 1024)
+            // 关 SMB 签名提速（见类注释）：SMB3.x 不允许关签名，必须限 2.1
+            .withDialects(SMB2Dialect.SMB_2_1)
+            .withSigningEnabled(false)
+            .withSigningRequired(false)
+            .withEncryptData(false)
+            // 读写缓冲 8MB（实际单请求取 min(此值, 协商 maxRead/maxWriteSize)；
+            // 不用 withNegotiatedBufferSize() 的 Integer.MAX_VALUE，防服务端
+            // 协商出过大值导致 smbj 分配失控）
+            .withBufferSize(8 * 1024 * 1024)
             .withTimeout(60, TimeUnit.SECONDS)
             .withSoTimeout(60_000)
             .build()
