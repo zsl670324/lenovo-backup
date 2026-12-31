@@ -355,9 +355,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         resumeFile = TransferState.fileFor(
                             File(getApplication<Application>().filesDir, "transfer"),
                             "webdav-down-" + remote.name)) { p ->
-                        viewModelScope.launch(Dispatchers.Main) {
-                            webDavStatus = "下载 ${remote.name}：$p%"
-                        }
+                        webDavStatus = "下载 ${remote.name}：$p%"
                         updateRestoreService("下载 ${remote.name}…", p)
                     }
                 }
@@ -446,9 +444,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         resumeFile = TransferState.fileFor(
                             File(getApplication<Application>().filesDir, "transfer"),
                             "smb-down-" + remote.name)) { p ->
-                        viewModelScope.launch(Dispatchers.Main) {
-                            smbStatus = "下载 ${remote.name}：$p%"
-                        }
+                        smbStatus = "下载 ${remote.name}：$p%"
                         updateRestoreService("下载 ${remote.name}…", p)
                     }
                 }
@@ -540,9 +536,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         resumeFile = TransferState.fileFor(
                             File(getApplication<Application>().filesDir, "transfer"),
                             "s3-down-" + remote.name)) { p ->
-                        viewModelScope.launch(Dispatchers.Main) {
-                            s3Status = "下载 ${remote.name}：$p%"
-                        }
+                        s3Status = "下载 ${remote.name}：$p%"
                         updateRestoreService("下载 ${remote.name}…", p)
                     }
                 }
@@ -732,10 +726,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val local = withContext(Dispatchers.IO) {
                 resolveLocalFile(pending.uri, pending.name, pending.size) { p ->
-                    viewModelScope.launch(Dispatchers.Main) {
-                        manualUploadText = "准备本地文件 ${pending.name}：$p%"
-                        manualUploadPercent = p
-                    }
+                    // 进度单一数据源：IO 回调直写状态（Compose snapshot 线程安全）
+                    // + 同一回调直发通知，不经 Main 队列，后台不冻结
+                    manualUploadText = "准备本地文件 ${pending.name}：$p%"
+                    manualUploadPercent = p
                     BackupService.update(ctx, "准备本地文件…", p,
                         title = "手动上传备份", cancelLabel = "取消上传")
                 }.also { if (it.second) tempCopy = it.first }
@@ -758,11 +752,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             TransferState.fileFor(File(ctx.filesDir, "transfer"),
                                 t.resumeKey + pending.name),
                             { manualUploadJob?.isActive == false }) { p ->
-                            viewModelScope.launch(Dispatchers.Main) {
-                                manualUploadPercent = p
-                                manualUploadText =
-                                    "上传 ${t.label} ${pending.name}：$p%（${idx + 1}/${toUpload.size}）"
-                            }
+                            manualUploadPercent = p
+                            manualUploadText =
+                                "上传 ${t.label} ${pending.name}：$p%（${idx + 1}/${toUpload.size}）"
                             BackupService.update(ctx,
                                 "上传 ${t.label} ${pending.name}…", p,
                                 title = "手动上传备份", cancelLabel = "取消上传")
@@ -1047,9 +1039,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val opened = withContext(Dispatchers.IO) {
                     RestoreManager.openPackage(getApplication(), uri, password,
                         onProgress = { text, percent ->
-                            viewModelScope.launch(Dispatchers.Main) {
-                                openText = text; openPercent = percent
-                            }
+                            openText = text; openPercent = percent
                             updateRestoreService(text, percent)
                         },
                         isCancelled = { job?.isActive == false })
@@ -1095,12 +1085,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.IO) {
                         UpdateManager.downloadAndInstall(getApplication(), info,
                             onProgress = { p ->
-                                viewModelScope.launch(Dispatchers.Main) {
-                                    updateStatus = "下载 v${info.version}：$p%"
-                                }
+                                updateStatus = "下载 v${info.version}：$p%"
                             },
                             onError = { msg ->
-                                viewModelScope.launch(Dispatchers.Main) { updateStatus = msg }
+                                updateStatus = msg
                             })
                     }
                 }
@@ -1172,10 +1160,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 startupCleanup.await() // 等启动清理结束再写暂存，防竞态删文件
                 val engine = RootlessEngine(getApplication())
                 val outcome = BackupManager.runBackup(getApplication(), engine, sel) { text, percent ->
-                    viewModelScope.launch(Dispatchers.Main) {
-                        progressText = text
-                        progressPercent = percent
-                    }
+                    progressText = text
+                    progressPercent = percent
                 }
                 val sizeText = android.text.format.Formatter.formatShortFileSize(getApplication(), outcome.zipSize)
                 // 统一用写入下载目录的完成时刻，状态卡与恢复页最近备份共用
@@ -1275,10 +1261,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 onProgress = { name, done, total ->
                                     val pct = if (total > 0)
                                         83 + done * 17 / total else 83
-                                    viewModelScope.launch(Dispatchers.Main) {
-                                        restoreProgressText = "恢复媒体 $name（${done + 1}/$total）…"
-                                        restorePercent = pct
-                                    }
+                                    restoreProgressText = "恢复媒体 $name（${done + 1}/$total）…"
+                                    restorePercent = pct
                                     updateRestoreService("恢复媒体 $name…", pct)
                                 },
                                 isCancelled = { restoreJob?.isActive == false })
