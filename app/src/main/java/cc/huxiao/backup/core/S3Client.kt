@@ -97,7 +97,7 @@ class S3Client(private val cfg: S3ConfigData) {
                 "SignedHeaders=$signedHeaders, Signature=$signature")
         conn.setRequestProperty("x-amz-content-sha256", payloadHash)
         conn.setRequestProperty("x-amz-date", amzDate)
-        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.5.3")
+        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.5.4")
         extraHeaders.forEach { (k2, v) -> conn.setRequestProperty(k2, v) }
         if (bodyLength >= 0) {
             conn.doOutput = true
@@ -144,6 +144,20 @@ class S3Client(private val cfg: S3ConfigData) {
             out += RemoteFile(name, size)
         }
         return out.sortedByDescending { it.name }
+    }
+
+    /** 手动上传查重：HEAD 远程同名对象大小，null = 不存在（404）；其他错误抛异常 */
+    fun remoteFileSize(remoteName: String): Long? {
+        val conn = open("HEAD", prefix + remoteName)
+        val code = conn.responseCode
+        val len = conn.getHeaderField("Content-Length")?.toLongOrNull()
+        conn.disconnect()
+        return when {
+            code == 404 -> null
+            code in 200..299 -> len
+                ?: throw IllegalStateException("S3 查重失败：响应无文件大小")
+            else -> throw IllegalStateException("S3 查重失败：服务器返回 $code")
+        }
     }
 
     /**
