@@ -57,6 +57,8 @@ class BackupService : Service() {
         // 当前任务标题/取消文案：update 直发通知时复用，单一数据源
         @Volatile private var currentTitle = "一键备份"
         @Volatile private var currentCancelLabel = "取消备份"
+        // 任务是否进行中：stop 后 update 不再重发通知，防完成通知被进度通知复活
+        @Volatile private var running = false
 
         private fun buildNotification(ctx: Context, text: String, percent: Int): Notification {
             val nm = ctx.getSystemService(NotificationManager::class.java)
@@ -87,6 +89,7 @@ class BackupService : Service() {
             lastPercent = -1
             currentTitle = title
             currentCancelLabel = cancelLabel
+            running = true
             runCatching {
                 ctx.startForegroundService(Intent(ctx, BackupService::class.java)
                     .putExtra(EXTRA_TITLE, title)
@@ -103,6 +106,7 @@ class BackupService : Service() {
          */
         fun update(ctx: Context, text: String, percent: Int,
                    title: String? = null, cancelLabel: String? = null) {
+            if (!running) return
             title?.let { currentTitle = it }
             cancelLabel?.let { currentCancelLabel = it }
             val now = System.currentTimeMillis()
@@ -139,6 +143,13 @@ class BackupService : Service() {
         }
 
         fun stop(ctx: Context) {
+            running = false
+            // v1.5.6 起进度通知由 NotificationManager.notify 直发，已与前台服务
+            // 解绑，stopService 不再连带移除它——完成/失败/取消后通知残留带
+            // 取消按钮（2026-12-31 真机）。必须显式 cancel 掉进度通知。
+            runCatching {
+                ctx.getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
+            }
             runCatching { ctx.stopService(Intent(ctx, BackupService::class.java)) }
         }
     }
