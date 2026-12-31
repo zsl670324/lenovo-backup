@@ -210,7 +210,10 @@ object BackupManager {
         val encrypt = sel.encryptPassword != null && sel.encryptPassword.isNotEmpty()
         // 加密包也可增量：恢复时用本次输入的密码解密基础包拼齐（基础包须同密码）
         val wantIncremental = sel.incremental
-        var (indexBase, index) = if (wantIncremental) loadIndex(ctx) else "" to emptyMap()
+        var indexBase: String
+        var index: Map<String, String>
+        if (wantIncremental) { val loaded = loadIndex(ctx); indexBase = loaded.first; index = loaded.second }
+        else { indexBase = ""; index = emptyMap() }
         if (wantIncremental && index.isEmpty()) {
             // 旧版加密备份没存索引：从最新本地备份包 manifest 重建，最新包直接作基础包
             onProgress("正在从上次备份包重建增量索引…", 0)
