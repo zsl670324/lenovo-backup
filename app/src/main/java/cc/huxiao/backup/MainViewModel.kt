@@ -1399,9 +1399,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (restoreBusy || restoreOpening || installBusy) {
             backupDetail = "恢复进行中，请等恢复完成或取消后再备份"; return
         }
-        if (includeApk && selectedPkgs.isEmpty()) {
+        if (includeApk && selectedPkgs.isEmpty() && !includeMedia && !includeContacts && !includeCallLog && !includeCalendar && !includeSettings && !includeLauncher) {
             appsExpanded = true
-            backupDetail = "请至少勾选一个要备份的应用"; return
+            backupDetail = "请至少勾选一项要备份的内容"; return
         }
         if (encryptEnabled && encryptPassword.isEmpty()) {
             backupDetail = "已开启加密，请先设置备份密码（忘记将无法恢复）"; return
