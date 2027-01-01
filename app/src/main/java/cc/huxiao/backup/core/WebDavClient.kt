@@ -30,7 +30,7 @@ class WebDavClient(baseUrl: String, private val user: String, private val passwo
         conn.connectTimeout = 20_000
         conn.readTimeout = 60_000
         conn.setRequestProperty("Authorization", authHeader())
-        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.7.3")
+        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.7.4")
         return conn
     }
 

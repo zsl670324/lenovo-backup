@@ -97,7 +97,7 @@ class S3Client(private val cfg: S3ConfigData) {
                 "SignedHeaders=$signedHeaders, Signature=$signature")
         conn.setRequestProperty("x-amz-content-sha256", payloadHash)
         conn.setRequestProperty("x-amz-date", amzDate)
-        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.7.3")
+        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.7.4")
         extraHeaders.forEach { (k2, v) -> conn.setRequestProperty(k2, v) }
         if (bodyLength >= 0) {
             conn.doOutput = true
@@ -180,6 +180,20 @@ class S3Client(private val cfg: S3ConfigData) {
      * resumeFile 记录 uploadId 与已完成分片，断线保留、下次续传，完成删除。
      */
     fun upload(file: File, remoteName: String, resumeFile: File? = null,
+               isCancelled: (() -> Boolean)? = null,
+               onProgress: (Int) -> Unit = {}) {
+        try {
+            uploadInternal(file, remoteName, resumeFile, isCancelled, onProgress)
+        } catch (e: IllegalStateException) {
+            // 本地断点指向的 upload 已被清理/过期：清断点从头传一次
+            if (e.message?.contains("NoSuchUpload") == true) {
+                TransferState.clear(resumeFile)
+                uploadInternal(file, remoteName, resumeFile, isCancelled, onProgress)
+            } else throw e
+        }
+    }
+
+    private fun uploadInternal(file: File, remoteName: String, resumeFile: File? = null,
                isCancelled: (() -> Boolean)? = null,
                onProgress: (Int) -> Unit = {}) {
         val key = prefix + remoteName
