@@ -97,7 +97,7 @@ class S3Client(private val cfg: S3ConfigData) {
                 "SignedHeaders=$signedHeaders, Signature=$signature")
         conn.setRequestProperty("x-amz-content-sha256", payloadHash)
         conn.setRequestProperty("x-amz-date", amzDate)
-        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.7.1")
+        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.7.2")
         extraHeaders.forEach { (k2, v) -> conn.setRequestProperty(k2, v) }
         if (bodyLength >= 0) {
             conn.doOutput = true
@@ -180,9 +180,20 @@ class S3Client(private val cfg: S3ConfigData) {
             return
         }
         // 恢复或新建 multipart
-        val state = TransferState.load(resumeFile)?.takeIf {
+        var state = TransferState.load(resumeFile)?.takeIf {
             it.optString("name") == remoteName && it.optLong("size") == total &&
                 it.optString("uploadId").isNotEmpty()
+        }
+        // 旧断点分片大小与当前不一致（旧版16MB→现8MB）时已传分片长度不齐，
+        // Complete 会报 InvalidPart。作废旧 upload 从头传，避免到结束才失败。
+        if (state != null && state.optLong("partSize", 16L * 1024 * 1024) != partSize) {
+            runCatching {
+                val c = open("DELETE", key,
+                    listOf("uploadId" to state.getString("uploadId")), bodyLength = 0)
+                readBody(c); c.disconnect()
+            }
+            TransferState.clear(resumeFile)
+            state = null
         }
         val uploadId: String
         val doneParts = mutableMapOf<Int, String>() // partNumber -> etag
@@ -208,7 +219,7 @@ class S3Client(private val cfg: S3ConfigData) {
             }
             TransferState.save(resumeFile, JSONObject()
                 .put("name", remoteName).put("size", total)
-                .put("uploadId", uploadId).put("parts", arr))
+                .put("uploadId", uploadId).put("partSize", partSize).put("parts", arr))
         }
         saveState()
         val partCount = ((total + partSize - 1) / partSize).toInt()
