@@ -58,6 +58,24 @@ object MediaBackup {
                 }
             } else skipped++
 
+            // 默认路径 DCIM/Camera 直接读文件（有权限时），与 MediaStore 去重靠 manifest 路径
+            val dcim = File("/storage/emulated/0/DCIM/Camera")
+            if (dcim.isDirectory) {
+                dcim.walkTopDown().filter { it.isFile }.forEach { f ->
+                    val rel = f.relativeTo(dcim).path
+                    val dest = File(outDir, "photos/DCIM/Camera/$rel")
+                    if (!dest.exists()) {
+                        try {
+                            dest.parentFile?.mkdirs()
+                            val sha = f.inputStream().use { HashUtil.copyAndHash(it, dest) }
+                            item.add(JSONObject().put("path", "photos/DCIM/Camera/$rel")
+                                .put("origin", "MediaStore:DCIM/Camera/$rel")
+                                .put("size", dest.length()).put("sha256", sha))
+                        } catch (e: Exception) { skipped++ }
+                    }
+                }
+            }
+
             for (t in treeUris) {
                 val root = DocumentFile.fromTreeUri(ctx, t)
                 if (root != null) {
