@@ -114,6 +114,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
             }
         }
 
+        if (vm.showAppDataEntry) {
         GroupTitle("应用数据备份密码")
         SettingCard {
             var showAppPwd by rememberSaveable { mutableStateOf(false) }
@@ -157,6 +158,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
                     style = MaterialTheme.typography.bodySmall, color = TextSub)
         }
 
+        }
         GroupTitle("记录")
         TaskHistorySection(vm)
 
@@ -245,8 +247,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.5.9"
-        } catch (e: Exception) { "1.5.9" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.0"
+        } catch (e: Exception) { "1.6.0" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {

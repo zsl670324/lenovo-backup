@@ -59,6 +59,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var includeSettings by mutableStateOf(true)
     var includeLauncher by mutableStateOf(true)
     var incremental by mutableStateOf(false)
+    // 应用数据备份入口暂时隐藏，Root 版实现后改 true 开放（代码保留）
+    val showAppDataEntry = false
     var includeAppData by mutableStateOf(false)
     var encryptEnabled by mutableStateOf(false)
     var encryptPassword by mutableStateOf("")
