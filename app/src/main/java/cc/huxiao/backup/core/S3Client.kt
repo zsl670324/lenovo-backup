@@ -152,7 +152,7 @@ class S3Client(private val cfg: S3ConfigData) {
         for (block in xml.split("<Contents>").drop(1)) {
             val key = Regex("<Key>(.*?)</Key>").find(block)?.groupValues?.get(1) ?: continue
             val name = key.substringAfterLast('/')
-            if (!name.startsWith("huxiao-backup-")) continue
+            if (!name.(startsWith("huxiao-backup-") || startsWith("huxiao-photos-"))) continue
             if (!name.endsWith(".zip") && !name.endsWith(".zip.enc") && !name.endsWith("-config.enc") && !Regex(".*-config-\\d{4}\\.enc").matches(name)) continue
             val size = Regex("<Size>(\\d+)</Size>").find(block)
                 ?.groupValues?.get(1)?.toLongOrNull() ?: 0L

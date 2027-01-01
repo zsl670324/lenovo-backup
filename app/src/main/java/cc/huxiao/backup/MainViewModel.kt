@@ -1604,7 +1604,7 @@ private fun queryRecentBackups(ctx: Context, lastName: String = "", lastMillis: 
         arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
             MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.SIZE),
         "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? OR ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
-        arrayOf("huxiao-backup-%.zip", "huxiao-backup-%.zip.enc"),
+        arrayOf("huxiao-backup-%.zip", "huxiao-backup-%.zip.enc", "huxiao-photos-%.zip", "huxiao-photos-%.zip.enc"),
         "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { c ->
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
         while (c.moveToNext()) {
@@ -1627,7 +1627,7 @@ private fun querySafBackups(ctx: Context, treeUri: Uri): List<RecentBackup> = ru
     dir.listFiles()
         .filter { f ->
             val n = f.name ?: ""
-            f.isFile && n.startsWith("huxiao-backup-") &&
+            f.isFile && n.(startsWith("huxiao-backup-") || startsWith("huxiao-photos-")) &&
                 (n.endsWith(".zip") || n.endsWith(".zip.enc"))
         }
         .sortedByDescending { it.name }

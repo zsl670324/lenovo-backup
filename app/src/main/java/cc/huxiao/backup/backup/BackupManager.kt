@@ -150,7 +150,7 @@ object BackupManager {
             sel.destTreeUri?.let { tree ->
                 DocumentFile.fromTreeUri(ctx, tree)?.listFiles()?.forEach { f ->
                     val n = f.name ?: ""
-                    if (f.isFile && n.startsWith("huxiao-backup-") &&
+                    if (f.isFile && n.(startsWith("huxiao-backup-") || startsWith("huxiao-photos-")) &&
                         (n.endsWith(".zip") || n.endsWith(".zip.enc")) && n > bestName) {
                         bestName = n; bestUri = f.uri
                     }
@@ -160,7 +160,7 @@ object BackupManager {
             ctx.contentResolver.query(base,
                 arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME),
                 "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? OR ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
-                arrayOf("huxiao-backup-%.zip", "huxiao-backup-%.zip.enc"),
+                arrayOf("huxiao-backup-%.zip", "huxiao-backup-%.zip.enc", "huxiao-photos-%.zip", "huxiao-photos-%.zip.enc"),
                 "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { c ->
                 while (c.moveToNext()) {
                     val n = c.getString(1)
@@ -252,11 +252,13 @@ object BackupManager {
                 "请清理手机存储或减少备份范围后重试。")
         }
         val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val onlyMedia = sel.includeMedia && !sel.includeApk && !sel.includeContacts && !sel.includeCallLog && !sel.includeCalendar && !sel.includeSettings && !sel.includeLauncher
+        val prefix = if (onlyMedia) "huxiao-photos" else "huxiao-backup"
         // 清理历史残留（旧 ts 目录与旧打包 zip），避免缓存越积越大
         File(ctx.cacheDir, "backup").deleteRecursively()
         val stage = File(ctx.cacheDir, "backup/$ts").apply { mkdirs() }
-        val zip = File(ctx.cacheDir, "backup/huxiao-backup-$ts.zip")
-        val encFile = File(ctx.cacheDir, "backup/huxiao-backup-$ts.zip.enc")
+        val zip = File(ctx.cacheDir, "backup/$prefix-$ts.zip")
+        val encFile = File(ctx.cacheDir, "backup/$prefix-$ts.zip.enc")
         try {
         val items = mutableListOf<ItemManifest>()
         if (sel.includeApk) {
@@ -331,7 +333,7 @@ object BackupManager {
         completedSteps++
 
         var finalFile = zip
-        var name = "huxiao-backup-$ts.zip"
+        var name = "$prefix-$ts.zip"
         if (encrypt) {
             requireFreeSpace(zip.length() + 512L * 1024 * 1024, "加密")
             report("加密备份包（AES-256-GCM 分块流式）…")
@@ -341,7 +343,7 @@ object BackupManager {
             }
             zip.delete() // 明文 zip 用完即删，缓存只剩 enc
             finalFile = encFile
-            name = "huxiao-backup-$ts.zip.enc"
+            name = "$prefix-$ts.zip.enc"
             completedSteps++
         }
 

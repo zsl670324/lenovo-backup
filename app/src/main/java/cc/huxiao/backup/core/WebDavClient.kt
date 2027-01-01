@@ -79,7 +79,7 @@ class WebDavClient(baseUrl: String, private val user: String, private val passwo
                 .find(b)?.groupValues?.get(1)?.trim()?.ifEmpty { null }
             val name = display ?: href.trimEnd('/').substringAfterLast('/')
                 .let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
-            if (!name.startsWith("huxiao-backup-")) continue
+            if (!name.(startsWith("huxiao-backup-") || startsWith("huxiao-photos-"))) continue
             if (!name.endsWith(".zip") && !name.endsWith(".zip.enc") && !name.endsWith("-config.enc") && !Regex(".*-config-\\d{4}\\.enc").matches(name)) continue
             val size = Regex("(?is)<(?:\\w+:)?getcontentlength>(\\d+)</(?:\\w+:)?getcontentlength>")
                 .find(b)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
