@@ -740,6 +740,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun cleanupS3Incomplete() {
+        if (s3Busy) return
+        saveS3()
+        val cfg = s3Config()
+        if (cfg == null) { s3Status = "请先填 Endpoint、Region、Bucket 和密钥"; return }
+        s3Busy = true; s3Status = "正在清理未完成上传…"
+        viewModelScope.launch {
+            s3Status = try {
+                val n = withContext(Dispatchers.IO) { S3Client(cfg).abortIncompleteUploads() }
+                if (n == 0) "没有未完成上传残留" else "已清理 $n 个未完成上传，占用稍后释放"
+            } catch (e: Exception) { "清理失败：${e.message}" }
+            s3Busy = false
+        }
+    }
+
     fun loadS3Files() {
         if (s3Busy) return
         val cfg = s3Config()

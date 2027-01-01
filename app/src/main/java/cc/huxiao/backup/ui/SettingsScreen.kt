@@ -286,8 +286,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.7.2"
-        } catch (e: Exception) { "1.7.2" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.7.3"
+        } catch (e: Exception) { "1.7.3" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
@@ -624,6 +624,9 @@ private fun S3Section(vm: MainViewModel) {
                     }
                     OutlinedButton(onClick = { vm.testS3() }, enabled = !vm.s3Busy) {
                         Text(if (vm.s3Busy) "处理中…" else "测试连接")
+                    }
+                    OutlinedButton(onClick = { vm.cleanupS3Incomplete() }, enabled = !vm.s3Busy) {
+                        Text("清理残留分片")
                     }
                 }
                 if (vm.s3Status.isNotEmpty())

@@ -97,7 +97,7 @@ class S3Client(private val cfg: S3ConfigData) {
                 "SignedHeaders=$signedHeaders, Signature=$signature")
         conn.setRequestProperty("x-amz-content-sha256", payloadHash)
         conn.setRequestProperty("x-amz-date", amzDate)
-        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.7.2")
+        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.7.3")
         extraHeaders.forEach { (k2, v) -> conn.setRequestProperty(k2, v) }
         if (bodyLength >= 0) {
             conn.doOutput = true
@@ -127,6 +127,21 @@ class S3Client(private val cfg: S3ConfigData) {
             "list-type" to "2", "max-keys" to "1", "prefix" to prefix))
         check(conn, "S3 连接")
         return "连接成功"
+    }
+
+    /** 清理未完成分片上传残留（失败上传占空间）：列出并逐个 Abort，返回清理个数 */
+    fun abortIncompleteUploads(): Int {
+        val conn = open("GET", "", listOf("uploads" to ""))
+        val xml = check(conn, "S3 列未完成上传")
+        var count = 0
+        for (block in xml.split("<Upload>").drop(1)) {
+            val key = Regex("<Key>(.*?)</Key>").find(block)?.groupValues?.get(1) ?: continue
+            val id = Regex("<UploadId>(.*?)</UploadId>").find(block)?.groupValues?.get(1) ?: continue
+            val c = open("DELETE", key, listOf("uploadId" to id), bodyLength = 0)
+            check(c, "S3 中止分片上传")
+            count++
+        }
+        return count
     }
 
     fun listBackups(): List<RemoteFile> {
