@@ -394,21 +394,6 @@ private fun ConfigSection(vm: MainViewModel) {
             confirmButton = {
                 TextButton(onClick = {
                     if (mode == "cloudImport") {
-                        val targets = vm.configCloudTargets()
-                        if (targets.isEmpty()) Text("还没有配置网盘，先在网盘备份里配置。",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall)
-                        targets.forEach { label ->
-                            Row(verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth().clickable {
-                                    cloudImportPicked = label; cloudImportFile = ""; vm.loadConfigCloudFiles(label) }) {
-                                RadioButton(selected = cloudImportPicked == label,
-                                    onClick = { cloudImportPicked = label; cloudImportFile = ""
-                                        vm.loadConfigCloudFiles(label) })
-                                Text(label)
-                            }
-                        }
-                    }
                     if (mode == "cloudImport") {
                         vm.importConfigFromCloud(cloudImportPicked, pwd, cloudImportFile)
                     } else if (mode == "cloud") {
