@@ -328,6 +328,73 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 从选定的云端下载配置加密文件并导入恢复 */
+    fun importConfigFromCloud(label: String, password: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val name = "huxiao-backup-config.enc"
+                val enc = File(getApplication<Application>().cacheDir, "cfg-cloud.enc")
+                if (enc.exists()) enc.delete()
+                withContext(Dispatchers.Main) {
+                    configStatus = "正在从 $label 下载配置…" }
+                when (label) {
+                    "WebDAV" -> {
+                        val cfg = webDavConfig()
+                            ?: throw IllegalStateException("WebDAV 未配置")
+                        val client = WebDavClient(cfg.url, cfg.user, cfg.password)
+                        val size = client.remoteFileSize(name)
+                            ?: throw IllegalStateException("WebDAV 上没有配置文件，先上传一次")
+                        client.download(WebDavClient.RemoteFile(name, "", size), enc)
+                    }
+                    "SMB" -> {
+                        val cfg = smbConfig()
+                            ?: throw IllegalStateException("SMB 未配置")
+                        val client = SmbClient(cfg)
+                        val size = client.remoteFileSize(name)
+                            ?: throw IllegalStateException("SMB 上没有配置文件，先上传一次")
+                        client.download(SmbClient.RemoteFile(name, size), enc)
+                    }
+                    "S3" -> {
+                        val cfg = s3Config()
+                            ?: throw IllegalStateException("S3 未配置")
+                        val client = S3Client(cfg)
+                        val size = client.remoteFileSize(name)
+                            ?: throw IllegalStateException("S3 上没有配置文件，先上传一次")
+                        client.download(S3Client.RemoteFile(name, size), enc)
+                    }
+                    else -> throw IllegalStateException("未知云端：$label")
+                }
+                val tmp = File(getApplication<Application>().cacheDir, "cfg-cloud.json")
+                CryptoUtil.decryptFile(enc, tmp, password.toCharArray())
+                val root = org.json.JSONObject(tmp.readText())
+                if (root.optString("app") != "huxiao-backup-config")
+                    throw IllegalStateException("不是虎啸备份配置文件")
+                val pj = root.optJSONObject("prefs") ?: org.json.JSONObject()
+                val ed = prefs.edit()
+                pj.keys().forEach { k ->
+                    when (val v = pj.get(k)) {
+                        is Boolean -> ed.putBoolean(k, v)
+                        is Int -> ed.putInt(k, v)
+                        is Long -> ed.putLong(k, v)
+                        is Double -> ed.putFloat(k, v.toFloat())
+                        else -> ed.putString(k, v.toString())
+                    }
+                }
+                ed.apply()
+                val sj = root.optJSONObject("secrets") ?: org.json.JSONObject()
+                sj.keys().forEach { k ->
+                    SecureStore.put(getApplication(), k, sj.getString(k)) }
+                enc.delete(); tmp.delete()
+                withContext(Dispatchers.Main) {
+                    reloadConfigState()
+                    configStatus = "已从 $label 导入并恢复配置" }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    configStatus = "从云端导入失败：${e.message}" }
+            }
+        }
+    }
+
     /** 配置加密文件手动上传云端：目的地由 UI 勾选传入 */
     fun configCloudTargets(): List<String> = manualTargets().map { it.label }
 

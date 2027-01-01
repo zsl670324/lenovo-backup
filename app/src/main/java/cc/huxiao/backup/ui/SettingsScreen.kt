@@ -248,8 +248,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.2"
-        } catch (e: Exception) { "1.6.2" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.3"
+        } catch (e: Exception) { "1.6.3" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
@@ -305,6 +305,7 @@ private fun ConfigSection(vm: MainViewModel) {
     var pwd2 by rememberSaveable { mutableStateOf("") }
     var pendingUri by remember { mutableStateOf<android.net.Uri?>(null) }
     val cloudPicked = remember { mutableStateMapOf<String, Boolean>() }
+    var cloudImportPicked by remember { mutableStateOf("") }
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) pendingUri = uri else mode = "" }
@@ -321,13 +322,15 @@ private fun ConfigSection(vm: MainViewModel) {
                 importLauncher.launch(arrayOf("*/*")) }) { Text("导入配置") }
             OutlinedButton(onClick = { mode = "cloud"; pwd = ""; pwd2 = "" }) {
                 Text("上传云端") }
+            OutlinedButton(onClick = { mode = "cloudImport"; pwd = ""; pwd2 = "" }) {
+                Text("从云端导入") }
         }
         if (vm.configStatus.isNotEmpty())
             Text(vm.configStatus, style = MaterialTheme.typography.bodySmall, color = TextSub)
     }
-    if (mode == "cloud" || (pendingUri != null && mode.isNotEmpty())) {
+    if (mode == "cloud" || mode == "cloudImport" || (pendingUri != null && mode.isNotEmpty())) {
         AlertDialog(onDismissRequest = { pendingUri = null; mode = "" },
-            title = { Text(when (mode) { "export" -> "设置导出密码"; "cloud" -> "上传配置到云端"; else -> "输入导入密码" }) },
+            title = { Text(when (mode) { "export" -> "设置导出密码"; "cloud" -> "上传配置到云端"; "cloudImport" -> "从云端导入配置"; else -> "输入导入密码" }) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(pwd, { pwd = it }, Modifier.fillMaxWidth(),
@@ -338,6 +341,21 @@ private fun ConfigSection(vm: MainViewModel) {
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         isError = pwd2.isNotEmpty() && pwd != pwd2)
+                    if (mode == "cloudImport") {
+                        val targets = vm.configCloudTargets()
+                        if (targets.isEmpty()) Text("还没有配置网盘，先在网盘备份里配置。",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall)
+                        targets.forEach { label ->
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    cloudImportPicked = label }) {
+                                RadioButton(selected = cloudImportPicked == label,
+                                    onClick = { cloudImportPicked = label })
+                                Text(label)
+                            }
+                        }
+                    }
                     if (mode == "cloud") {
                         val targets = vm.configCloudTargets()
                         if (targets.isEmpty()) Text("还没有配置网盘，先在网盘备份里配置。",
@@ -359,7 +377,24 @@ private fun ConfigSection(vm: MainViewModel) {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (mode == "cloud") {
+                    if (mode == "cloudImport") {
+                        val targets = vm.configCloudTargets()
+                        if (targets.isEmpty()) Text("还没有配置网盘，先在网盘备份里配置。",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall)
+                        targets.forEach { label ->
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    cloudImportPicked = label }) {
+                                RadioButton(selected = cloudImportPicked == label,
+                                    onClick = { cloudImportPicked = label })
+                                Text(label)
+                            }
+                        }
+                    }
+                    if (mode == "cloudImport") {
+                        vm.importConfigFromCloud(cloudImportPicked, pwd)
+                    } else if (mode == "cloud") {
                         val sel = vm.configCloudTargets()
                             .filter { cloudPicked[it] ?: true }.toSet()
                         vm.uploadConfigToCloud(pwd, sel)
@@ -370,10 +405,11 @@ private fun ConfigSection(vm: MainViewModel) {
                     }
                     pendingUri = null; mode = ""; pwd = ""; pwd2 = ""
                 }, enabled = pwd.isNotEmpty() &&
-                    (mode == "import" || pwd == pwd2) &&
+                    (mode == "import" || mode == "cloudImport" || pwd == pwd2) &&
                     (mode != "cloud" || vm.configCloudTargets()
-                        .any { cloudPicked[it] ?: true })) {
-                    Text(when (mode) { "export" -> "导出"; "cloud" -> "上传"; else -> "导入恢复" }) }
+                        .any { cloudPicked[it] ?: true }) &&
+                    (mode != "cloudImport" || cloudImportPicked.isNotEmpty())) {
+                    Text(when (mode) { "export" -> "导出"; "cloud" -> "上传"; "cloudImport" -> "导入恢复"; else -> "导入恢复" }) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingUri = null; mode = "" }) { Text("取消") }
