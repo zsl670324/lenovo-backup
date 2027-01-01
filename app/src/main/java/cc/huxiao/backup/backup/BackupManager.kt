@@ -150,7 +150,7 @@ object BackupManager {
             sel.destTreeUri?.let { tree ->
                 DocumentFile.fromTreeUri(ctx, tree)?.listFiles()?.forEach { f ->
                     val n = f.name ?: ""
-                    if (f.isFile && n.(startsWith("huxiao-backup-") || startsWith("huxiao-photos-")) &&
+                    if (f.isFile && (n.startsWith("huxiao-backup-") || n.startsWith("huxiao-photos-")) &&
                         (n.endsWith(".zip") || n.endsWith(".zip.enc")) && n > bestName) {
                         bestName = n; bestUri = f.uri
                     }

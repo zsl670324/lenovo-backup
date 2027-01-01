@@ -1627,7 +1627,7 @@ private fun querySafBackups(ctx: Context, treeUri: Uri): List<RecentBackup> = ru
     dir.listFiles()
         .filter { f ->
             val n = f.name ?: ""
-            f.isFile && n.(startsWith("huxiao-backup-") || startsWith("huxiao-photos-")) &&
+            f.isFile && (n.startsWith("huxiao-backup-") || n.startsWith("huxiao-photos-")) &&
                 (n.endsWith(".zip") || n.endsWith(".zip.enc"))
         }
         .sortedByDescending { it.name }

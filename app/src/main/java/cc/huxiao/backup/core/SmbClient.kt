@@ -120,7 +120,7 @@ class SmbClient(private val cfg: SmbConfigData) {
             val name = info.fileName
             val isDir = info.fileAttributes and
                 FileAttributes.FILE_ATTRIBUTE_DIRECTORY.value != 0L
-            if (isDir || !name.(startsWith("huxiao-backup-") || startsWith("huxiao-photos-"))) null
+            if (isDir || !(name.startsWith("huxiao-backup-") || name.startsWith("huxiao-photos-"))) null
             else if (!name.endsWith(".zip") && !name.endsWith(".zip.enc") && !name.endsWith("-config.enc") && !Regex(".*-config-\\d{4}\\.enc").matches(name)) null
             else RemoteFile(name, info.endOfFile)
         }.sortedByDescending { it.name }
