@@ -89,7 +89,14 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
             }
         }
 
-        GroupTitle("安装与权限")
+        var permOpen by rememberSaveable { mutableStateOf(false) }
+        Row(verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().clickable { permOpen = !permOpen }) {
+            Box(Modifier.weight(1f)) { GroupTitle("安装与权限") }
+            Icon(if (permOpen) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null)
+        }
+        AnimatedVisibility(permOpen) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SettingCard {
             SettingRow(Icons.Filled.Bolt, Primary, "Shizuku 静默安装",
                 ShizukuInstaller.statusText(vm.shizukuState)) {
@@ -133,6 +140,9 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
                     }) { Text("申请豁免") }
                 }
             }
+        }
+
+        }
         }
 
         if (vm.showAppDataEntry) {
@@ -269,8 +279,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.9"
-        } catch (e: Exception) { "1.6.9" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.7.0"
+        } catch (e: Exception) { "1.7.0" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
