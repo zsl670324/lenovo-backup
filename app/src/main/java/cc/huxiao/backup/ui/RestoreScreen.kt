@@ -56,7 +56,7 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                 IconTile(Icons.Filled.FolderOpen, Secondary)
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text("一键恢复", style = MaterialTheme.typography.titleMedium)
-                    Text("内置备份目录 · 共 ${recent.size} 个备份包", color = TextSub,
+                    Text("内置目录 /storage/emulated/0/Download/HuxiaoBackup/ · 共 ${recent.size} 个备份包", color = TextSub,
                         style = MaterialTheme.typography.bodySmall)
                 }
                 GradientPill(if (showLocal) "收起" else "查看本地备份", {

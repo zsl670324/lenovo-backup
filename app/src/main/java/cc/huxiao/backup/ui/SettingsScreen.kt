@@ -56,8 +56,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PageHeader("设置")
-        var openSection by rememberSaveable { mutableStateOf("") }
-        fun toggle(s: String) { openSection = if (openSection == s) "" else s }
+        var dialogSection by rememberSaveable { mutableStateOf("") }
         // 顶部状态卡 + 单列横向长条卡片：8 个入口一屏全见，副标题完整显示
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
             .background(Accent).padding(horizontal = 16.dp, vertical = 14.dp),
@@ -73,30 +72,29 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
                 style = MaterialTheme.typography.bodySmall)
         }
         SettingBar(Icons.Filled.Download, Secondary, "备份位置",
-            if (vm.destTreeUri == null) "Download/HuxiaoBackup/" else vm.destLabel,
-            openSection == "storage") { toggle("storage") }
+            if (vm.destTreeUri == null) "/storage/emulated/0/Download/HuxiaoBackup/" else vm.destLabel,
+            false, chevron = true) { dialogSection = "storage" }
         SettingBar(Icons.Filled.Cloud, Primary, "网络存储", cloudSummary(vm),
-            false, chevron = true) { showCloud = true }
+            false, chevron = true) { dialogSection = "cloud" }
         SettingBar(Icons.Filled.Bolt, Cyan, "系统权限", "Shizuku · 修改系统设置 · 后台运行",
-            openSection == "perm") { toggle("perm") }
+            false, chevron = true) { dialogSection = "perm" }
         SettingBar(Icons.Filled.History, Primary, "任务记录",
             if (vm.taskHistory.isEmpty()) "暂无记录" else "最近 ${vm.taskHistory.size} 条备份/恢复",
-            openSection == "task") { toggle("task") }
+            false, chevron = true) { dialogSection = "task" }
         SettingBar(Icons.Filled.Settings, Secondary, "配置导入 / 导出",
             "加密配置一键恢复全部设置",
-            openSection == "config") { toggle("config") }
+            false, chevron = true) { dialogSection = "config" }
         SettingBar(Icons.Filled.Refresh, Success, "检查更新", "在线更新到最新版",
-            openSection == "update") { toggle("update") }
+            false, chevron = true) { dialogSection = "update" }
         SettingBar(Icons.Filled.Folder, Cyan, "临时缓存",
             vm.cacheSizeText.ifEmpty { "计算中…" },
-            openSection == "storage") { toggle("storage") }
+            false, chevron = true) { dialogSection = "cache" }
         SettingBar(Icons.Filled.Info, Success, "使用说明", "功能范围 · 权限用途 · 注意事项",
-            false, chevron = true) { showHelp = true }
+            false, chevron = true) { dialogSection = "help" }
 
-        AnimatedVisibility(openSection == "storage") {
-        SettingCard {
+        if (dialogSection == "storage") SettingDialog("备份位置", { dialogSection = "" }) {
             SettingRow(Icons.Filled.Download, Secondary, "备份位置",
-                if (vm.destTreeUri == null) "Download/HuxiaoBackup/"
+                if (vm.destTreeUri == null) "/storage/emulated/0/Download/HuxiaoBackup/"
                 else "自选目录：${vm.destLabel}") {
                 OutlinedButton(onClick = { destLauncher.launch(null) }) { Text("选择") }
             }
@@ -104,7 +102,8 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
                 TextButton(onClick = { vm.setDestTree(null, "") },
                     Modifier.padding(start = 52.dp)) { Text("恢复默认位置") }
             }
-            Divider()
+        }
+        if (dialogSection == "cache") SettingDialog("临时缓存", { dialogSection = "" }) {
             SettingRow(Icons.Filled.Folder, Cyan, "临时缓存",
                 vm.cacheSizeText.ifEmpty { "计算中…" }) {
                 OutlinedButton(onClick = { vm.clearCacheManual() },
@@ -113,10 +112,21 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
                     Text(if (vm.cacheBusy) "清理中…" else "清理")
                 }
             }
+            Text("清理恢复解压、安装暂存等临时文件，不删备份包。",
+                style = MaterialTheme.typography.bodySmall, color = TextSub)
         }
+        if (dialogSection == "cloud") SettingDialog("网络存储", { dialogSection = "" }) {
+            Text(cloudSummary(vm), style = MaterialTheme.typography.bodyMedium)
+            Text("WebDAV / SMB / S3 地址、账号与自动上传在网络存储页配置。",
+                style = MaterialTheme.typography.bodySmall, color = TextSub)
+            GradientPill("进入网络存储", { dialogSection = ""; showCloud = true })
         }
-        AnimatedVisibility(openSection == "perm") {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (dialogSection == "help") SettingDialog("使用说明", { dialogSection = "" }) {
+            Text("功能范围 · 权限用途 · 注意事项 · 崩溃日志",
+                style = MaterialTheme.typography.bodyMedium)
+            GradientPill("查看使用说明", { dialogSection = ""; showHelp = true })
+        }
+        if (dialogSection == "perm") SettingDialog("系统权限", { dialogSection = "" }) {
         SettingCard {
             SettingRow(Icons.Filled.Bolt, Primary, "Shizuku 静默安装",
                 ShizukuInstaller.statusText(vm.shizukuState)) {
@@ -160,8 +170,6 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
                     }) { Text("申请豁免") }
                 }
             }
-        }
-
         }
         }
 
@@ -210,27 +218,27 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
         }
 
         }
-        AnimatedVisibility(openSection == "task") { TaskHistorySection(vm) }
-        AnimatedVisibility(openSection == "config") { ConfigSection(vm) }
-        AnimatedVisibility(openSection == "update") {
-        SettingCard {
+        if (dialogSection == "task") SettingDialog("任务记录", { dialogSection = "" }) { TaskHistorySection(vm, embedded = true) }
+        if (dialogSection == "config") SettingDialog("配置导入 / 导出", { dialogSection = "" }) { ConfigSection(vm, embedded = true) }
+        if (dialogSection == "update") SettingDialog("检查更新", { dialogSection = "" }) {
             UpdateRow(vm)
-            Divider()
-            Row(Modifier.fillMaxWidth().clickable { showHelp = true }
-                .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                IconTile(Icons.Filled.Info, Success)
-                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text("使用说明", style = MaterialTheme.typography.titleMedium)
-                    Text("功能范围 · 权限用途 · 注意事项", color = TextSub,
-                        style = MaterialTheme.typography.bodySmall)
-                }
-                Icon(Icons.Filled.ChevronRight, null, tint = TextSub)
-            }
-        }
         }
         Spacer(Modifier.height(8.dp))
     }
+}
+
+/** 设置弹框：点击横向卡片弹出详情，不再下拉展开 */
+@Composable
+private fun SettingDialog(title: String, onDismiss: () -> Unit,
+                          content: @Composable ColumnScope.() -> Unit) {
+    AlertDialog(onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(Modifier.heightIn(max = 520.dp)
+                .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } })
 }
 
 /** 网盘入口摘要：各目标配置/自动上传状态 */
@@ -315,8 +323,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.8.2"
-        } catch (e: Exception) { "1.8.2" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.8.3"
+        } catch (e: Exception) { "1.8.3" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
@@ -366,7 +374,7 @@ private fun CrashLogRow(vm: MainViewModel) {
 
 /** 配置导出/导入：AES-256 加密文件，新装 App 输密码一键恢复全部配置 */
 @Composable
-private fun ConfigSection(vm: MainViewModel) {
+private fun ConfigSection(vm: MainViewModel, embedded: Boolean = false) {
     var mode by rememberSaveable { mutableStateOf("") } // export / import
     var pwd by rememberSaveable { mutableStateOf("") }
     var pwd2 by rememberSaveable { mutableStateOf("") }
@@ -380,9 +388,9 @@ private fun ConfigSection(vm: MainViewModel) {
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) pendingUri = uri else mode = "" }
-    var configOpen by rememberSaveable { mutableStateOf(false) }
+    var configOpen by rememberSaveable { mutableStateOf(embedded) }
     SettingCard {
-        Row(verticalAlignment = Alignment.CenterVertically,
+        if (!embedded) Row(verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth().clickable { configOpen = !configOpen }) {
             Box(Modifier.weight(1f)) {
                 SettingRow(Icons.Filled.Settings, Primary, "配置导出 / 导入",
@@ -666,11 +674,11 @@ private fun S3Section(vm: MainViewModel) {
 }
 
 @Composable
-private fun TaskHistorySection(vm: MainViewModel) {
-    var open by rememberSaveable { mutableStateOf(false) }
+private fun TaskHistorySection(vm: MainViewModel, embedded: Boolean = false) {
+    var open by rememberSaveable { mutableStateOf(embedded) }
     val ctx = LocalContext.current
     SettingCard {
-        Row(Modifier.fillMaxWidth().clickable { open = !open },
+        if (!embedded) Row(Modifier.fillMaxWidth().clickable { open = !open },
             verticalAlignment = Alignment.CenterVertically) {
             IconTile(Icons.Filled.History, Primary)
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {

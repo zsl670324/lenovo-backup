@@ -1335,9 +1335,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             val ctx = getApplication<android.app.Application>()
             val ok = runCatching {
+                if (b.uri.scheme == "file") File(b.uri.path ?: "").delete()
+                else {
                 val doc = androidx.documentfile.provider.DocumentFile.fromSingleUri(ctx, b.uri)
                 if (doc != null && doc.exists() && doc.delete()) true
                 else ctx.contentResolver.delete(b.uri, null, null) > 0
+                }
             }.getOrDefault(false)
             localDeleteText = if (ok) "已删除本地备份 ${b.name}（${b.size}），网盘副本不受影响"
                 else "删除失败：${b.name}，请在文件管理器里手动删除"
@@ -1347,9 +1350,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun loadRecentBackups() {
         viewModelScope.launch(Dispatchers.IO) {
+            val builtIn = queryBuiltInBackups(getApplication())
             val local = queryRecentBackups(getApplication(), lastBackupName, lastBackupMillis)
             val saf = destTreeUri?.let { querySafBackups(getApplication(), it) } ?: emptyList()
-            recentBackups = (saf + local).distinctBy { it.name }
+            recentBackups = (builtIn + saf + local).distinctBy { it.name }
         }
     }
 
@@ -1596,6 +1600,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
 data class RecentBackup(val uri: Uri, val name: String, val time: String, val size: String)
 
+/** 一键恢复内置目录直读：/storage/emulated/0/Download/HuxiaoBackup/（分区存储无权限时返回空，靠 MediaStore 兜底） */
+private fun queryBuiltInBackups(ctx: Context): List<RecentBackup> = runCatching {
+    val dir = File("/storage/emulated/0/Download/HuxiaoBackup")
+    val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
+    (dir.listFiles() ?: emptyArray())
+        .filter { f -> f.isFile &&
+            (f.name.startsWith("huxiao-backup-") || f.name.startsWith("huxiao-photos-")) &&
+            (f.name.endsWith(".zip") || f.name.endsWith(".zip.enc")) }
+        .sortedByDescending { it.name }
+        .map { f -> RecentBackup(Uri.fromFile(f), f.name,
+            fmt.format(Date(f.lastModified())),
+            android.text.format.Formatter.formatShortFileSize(ctx, f.length())) }
+}.getOrDefault(emptyList())
+
 /** 只读查询本应用写入的备份包；重装后系统可能不再返回旧文件，此时手动选择 */
 private fun queryRecentBackups(ctx: Context, lastName: String = "", lastMillis: Long = 0L): List<RecentBackup> = runCatching {
     val base = MediaStore.Downloads.EXTERNAL_CONTENT_URI
@@ -1603,7 +1621,7 @@ private fun queryRecentBackups(ctx: Context, lastName: String = "", lastMillis: 
     ctx.contentResolver.query(base,
         arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME,
             MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.SIZE),
-        "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? OR ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
+        "${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? OR ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? OR ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ? OR ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
         arrayOf("huxiao-backup-%.zip", "huxiao-backup-%.zip.enc", "huxiao-photos-%.zip", "huxiao-photos-%.zip.enc"),
         "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { c ->
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault())
