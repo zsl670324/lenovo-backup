@@ -114,6 +114,27 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
             }
         }
 
+        SettingCard {
+            val pm = ctx.getSystemService(android.os.PowerManager::class.java)
+            val batteryOk = pm?.isIgnoringBatteryOptimizations(ctx.packageName) == true
+            SettingRow(Icons.Filled.Bolt, Cyan, "后台运行（电池优化）",
+                if (batteryOk) "已豁免，后台上传不限速"
+                else "未豁免，切后台上传可能被限速到几K") {
+                if (!batteryOk) {
+                    OutlinedButton(onClick = {
+                        runCatching {
+                            ctx.startActivity(android.content.Intent(
+                                android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                android.net.Uri.parse("package:" + ctx.packageName)))
+                        }.onFailure {
+                            runCatching { ctx.startActivity(android.content.Intent(
+                                android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                        }
+                    }) { Text("申请豁免") }
+                }
+            }
+        }
+
         if (vm.showAppDataEntry) {
         GroupTitle("应用数据备份密码")
         SettingCard {
@@ -248,8 +269,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.8"
-        } catch (e: Exception) { "1.6.8" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.9"
+        } catch (e: Exception) { "1.6.9" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
