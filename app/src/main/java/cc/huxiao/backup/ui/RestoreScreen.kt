@@ -7,6 +7,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -48,42 +50,66 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         PageHeader("恢复")
-        if (recent.isNotEmpty()) {
+        // 一键恢复：点击直接列本地备份包，点恢复打开
+        var showLocal by rememberSaveable { mutableStateOf(false) }
+        Column(Modifier.fillMaxWidth().glass().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("备份记录", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                if (recent.size > 3) TextButton(onClick = { vm.restoreShowAll = !vm.restoreShowAll }) {
-                    Text(if (vm.restoreShowAll) "收起" else "查看全部")
+                IconTile(Icons.Filled.FolderOpen, Secondary)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text("一键恢复", style = MaterialTheme.typography.titleMedium)
+                    Text("本地备份包 · 共 ${recent.size} 个", color = TextSub,
+                        style = MaterialTheme.typography.bodySmall)
                 }
+                GradientPill(if (showLocal) "收起" else "查看本地备份", {
+                    showLocal = !showLocal
+                    if (showLocal) vm.loadRecentBackups()
+                }, enabled = !opening && !vm.restoreBusy)
             }
-            (if (vm.restoreShowAll) recent else recent.take(3)).forEach { b ->
-                Row(Modifier.fillMaxWidth().glass().padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    IconTile(Icons.Filled.History, Primary)
-                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                        Text(b.time)
-                        Text(b.name, color = TextSub, style = MaterialTheme.typography.bodySmall)
-                        Text(b.size, color = TextSub, style = MaterialTheme.typography.bodySmall)
+            AnimatedVisibility(showLocal) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (recent.isEmpty())
+                        Text("暂无本地备份包，可选择其他文件恢复", color = TextSub,
+                            style = MaterialTheme.typography.bodySmall)
+                    recent.forEach { b ->
+                        Row(Modifier.fillMaxWidth().glass(18).padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            IconTile(Icons.Filled.History, Primary)
+                            Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                                Text(b.time)
+                                Text(b.name, color = TextSub,
+                                    style = MaterialTheme.typography.bodySmall)
+                                Text(b.size, color = TextSub,
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            GradientPill("恢复", { vm.openRestorePackage(b.uri) },
+                                enabled = !opening && !vm.restoreBusy)
+                            Box {
+                                var menuOpen by remember { mutableStateOf(false) }
+                                IconButton(onClick = { menuOpen = true },
+                                    enabled = !vm.manualUploadBusy && !opening && !vm.restoreBusy) {
+                                    Icon(Icons.Filled.MoreVert, "更多操作")
+                                }
+                                DropdownMenu(expanded = menuOpen,
+                                    onDismissRequest = { menuOpen = false }) {
+                                    DropdownMenuItem(
+                                        text = { Text("上传到网盘") },
+                                        leadingIcon = { Icon(Icons.Filled.CloudUpload, null) },
+                                        onClick = { menuOpen = false; vm.manualUpload(b.uri) })
+                                    DropdownMenuItem(
+                                        text = { Text("删除本地备份") },
+                                        leadingIcon = { Icon(Icons.Filled.Delete, null) },
+                                        enabled = !vm.busy,
+                                        onClick = { menuOpen = false; pendingDelete = b })
+                                }
+                            }
+                        }
                     }
-                    GradientPill("恢复", { vm.openRestorePackage(b.uri) },
-                        enabled = !opening && !vm.restoreBusy)
-                    Box {
-                        var menuOpen by remember { mutableStateOf(false) }
-                        IconButton(onClick = { menuOpen = true },
-                            enabled = !vm.manualUploadBusy && !opening && !vm.restoreBusy) {
-                            Icon(Icons.Filled.MoreVert, "更多操作")
-                        }
-                        DropdownMenu(expanded = menuOpen,
-                            onDismissRequest = { menuOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text("上传到网盘") },
-                                leadingIcon = { Icon(Icons.Filled.CloudUpload, null) },
-                                onClick = { menuOpen = false; vm.manualUpload(b.uri) })
-                            DropdownMenuItem(
-                                text = { Text("删除本地备份") },
-                                leadingIcon = { Icon(Icons.Filled.Delete, null) },
-                                enabled = !vm.busy,
-                                onClick = { menuOpen = false; pendingDelete = b })
-                        }
+                    TextButton(onClick = {
+                        zipLauncher.launch(arrayOf("application/zip",
+                            "application/octet-stream", "*/*"))
+                    }, enabled = !opening && !vm.restoreBusy) {
+                        Text("选择其他备份文件（.zip / .zip.enc）")
                     }
                 }
             }
@@ -104,22 +130,7 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                     TextButton(onClick = { pendingDelete = null }) { Text("取消") }
                 })
         }
-        SectionTitle("恢复来源")
-        Column(Modifier.fillMaxWidth().glass().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconTile(Icons.Filled.FolderOpen, Secondary)
-                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text("本地恢复", style = MaterialTheme.typography.titleMedium)
-                    Text("选择 .zip / .zip.enc 备份文件", color = TextSub,
-                        style = MaterialTheme.typography.bodySmall)
-                }
-                OutlinedButton(onClick = {
-                    zipLauncher.launch(arrayOf("application/zip",
-                        "application/octet-stream", "*/*"))
-                }, enabled = !opening && !vm.restoreBusy) { Text("选择文件") }
-            }
-        }
+        SectionTitle("云端恢复")
         if (vm.pendingDecryptUri != null) {
             var pwd by remember { mutableStateOf("") }
             var showPwd by remember { mutableStateOf(false) }

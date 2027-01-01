@@ -10,6 +10,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -73,19 +75,6 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
         }
     }
 
-    var showMediaWarn by remember { mutableStateOf(false) }
-    if (showMediaWarn) {
-        AlertDialog(onDismissRequest = { showMediaWarn = false },
-            title = { Text("未选择目录") },
-            text = { Text("已勾选「照片 / 文件」但未添加目录，文件部分可能备份到 0 个。") },
-            confirmButton = {
-                TextButton(onClick = { showMediaWarn = false; vm.startBackup() }) { Text("仍要备份") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showMediaWarn = false; treeLauncher.launch(null) }) { Text("添加目录") }
-            })
-    }
-
     val visibleApps = vm.apps.filter { vm.showSystemApps || !it.isSystem }
     val filtered = visibleApps.filter {
         vm.appSearch.isBlank() || it.label.contains(vm.appSearch, true) ||
@@ -96,21 +85,25 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
         PageHeader("备份")
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
-                HeroCard(vm) {
-                    if (vm.includeMedia && vm.mediaTreeUris.isEmpty()) showMediaWarn = true
-                    else vm.startBackup()
-                }
+                HeroCard(vm) { vm.startBackup() }
             }
             item { StatusCard(vm) }
             item {
                 Column(Modifier.fillMaxWidth().glass().padding(8.dp)) {
-                    Text("备份内容", Modifier.padding(8.dp), style = MaterialTheme.typography.titleMedium)
-                    CheckRow("照片 / 文件", Icons.Filled.Folder, Secondary, vm.includeMedia) { vm.includeMedia = it }
-                    if (vm.includeMedia && vm.mediaTreeLabels.isEmpty()) {
-                        Text("未选择目录", Modifier.padding(start = 16.dp),
-                            color = MaterialTheme.colorScheme.error,
+                    var contentOpen by rememberSaveable { mutableStateOf(false) }
+                    Row(Modifier.fillMaxWidth().clickable { contentOpen = !contentOpen }
+                        .padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("备份内容", Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleMedium)
+                        Text(if (contentOpen) "收起" else "展开", color = TextSub,
                             style = MaterialTheme.typography.bodySmall)
+                        Icon(if (contentOpen) Icons.Filled.ExpandLess
+                            else Icons.Filled.ExpandMore, null)
                     }
+                    AnimatedVisibility(contentOpen) {
+                    Column {
+                    CheckRow("照片 / 文件", Icons.Filled.Folder, Secondary, vm.includeMedia,
+                        "内置路径 /storage/emulated/0/DCIM/Camera/") { vm.includeMedia = it }
                     TextButton(onClick = { treeLauncher.launch(null) }) { Text("添加目录") }
                     vm.mediaTreeLabels.forEachIndexed { i, label ->
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -128,6 +121,8 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
                     CheckRow("系统设置（铃声/亮度等）", Icons.Filled.Settings, Primary, vm.includeSettings) { vm.includeSettings = it }
                     CheckRow("桌面清单（手动对照）", Icons.Filled.Apps, Cyan, vm.includeLauncher) { vm.includeLauncher = it }
                     CheckRow("应用（APK，在下方选择）", Icons.Filled.Android, Secondary, vm.includeApk) { vm.includeApk = it }
+                    }
+                    }
                 }
             }
             item {
@@ -356,13 +351,18 @@ internal fun labelOf(type: String): String = when (type) {
 }
 
 @Composable
-private fun CheckRow(label: String, icon: ImageVector, tint: Color, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun CheckRow(label: String, icon: ImageVector, tint: Color, checked: Boolean,
+                     sub: String = "", onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
         .toggleable(checked, role = Role.Checkbox, onValueChange = onChange).padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Checkbox(checked, null)
         IconTile(icon, tint, Modifier.padding(horizontal = 12.dp))
-        Text(label)
+        Column(Modifier.weight(1f)) {
+            Text(label)
+            if (sub.isNotEmpty()) Text(sub, color = TextSub,
+                style = MaterialTheme.typography.bodySmall)
+        }
     }
 }
 

@@ -6,6 +6,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -52,14 +56,38 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PageHeader("设置")
-
-        var storageOpen by rememberSaveable { mutableStateOf(true) }
-        Row(verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().clickable { storageOpen = !storageOpen }) {
-            Box(Modifier.weight(1f)) { GroupTitle("存储") }
-            Icon(if (storageOpen) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null)
+        var openSection by rememberSaveable { mutableStateOf("") }
+        fun toggle(s: String) { openSection = if (openSection == s) "" else s }
+        // 一屏网格：胶囊圆角磁贴，主要入口全在首屏，次要详情点开折叠显示
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            SettingTile(Icons.Filled.Download, Secondary, "备份位置",
+                if (vm.destTreeUri == null) "Download/HuxiaoBackup/" else vm.destLabel,
+                openSection == "storage", Modifier.weight(1f)) { toggle("storage") }
+            SettingTile(Icons.Filled.Cloud, Primary, "网络存储", cloudSummary(vm),
+                false, Modifier.weight(1f)) { showCloud = true }
         }
-        AnimatedVisibility(storageOpen) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            SettingTile(Icons.Filled.Bolt, Cyan, "系统权限", "Shizuku · 后台运行",
+                openSection == "perm", Modifier.weight(1f)) { toggle("perm") }
+            SettingTile(Icons.Filled.History, Primary, "任务记录",
+                if (vm.taskHistory.isEmpty()) "暂无记录" else "最近 ${vm.taskHistory.size} 条",
+                openSection == "task", Modifier.weight(1f)) { toggle("task") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            SettingTile(Icons.Filled.Settings, Secondary, "配置导入 / 导出", "加密配置一键恢复",
+                openSection == "config", Modifier.weight(1f)) { toggle("config") }
+            SettingTile(Icons.Filled.Refresh, Success, "检查更新", "在线更新",
+                openSection == "update", Modifier.weight(1f)) { toggle("update") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            SettingTile(Icons.Filled.Folder, Cyan, "临时缓存",
+                vm.cacheSizeText.ifEmpty { "计算中…" },
+                openSection == "storage", Modifier.weight(1f)) { toggle("storage") }
+            SettingTile(Icons.Filled.Info, Success, "使用说明", "功能 · 权限 · 注意",
+                false, Modifier.weight(1f)) { showHelp = true }
+        }
+
+        AnimatedVisibility(openSection == "storage") {
         SettingCard {
             SettingRow(Icons.Filled.Download, Secondary, "备份位置",
                 if (vm.destTreeUri == null) "Download/HuxiaoBackup/"
@@ -81,28 +109,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
             }
         }
         }
-        GroupTitle("网络存储")
-        SettingCard {
-            Row(Modifier.fillMaxWidth().clickable { showCloud = true }
-                .padding(vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                IconTile(Icons.Filled.Cloud, Primary)
-                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text("网络存储", style = MaterialTheme.typography.titleMedium)
-                    Text(cloudSummary(vm), color = TextSub,
-                        style = MaterialTheme.typography.bodySmall)
-                }
-                Icon(Icons.Filled.ChevronRight, null, tint = TextSub)
-            }
-        }
-
-        var permOpen by rememberSaveable { mutableStateOf(false) }
-        Row(verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().clickable { permOpen = !permOpen }) {
-            Box(Modifier.weight(1f)) { GroupTitle("系统权限") }
-            Icon(if (permOpen) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null)
-        }
-        AnimatedVisibility(permOpen) {
+        AnimatedVisibility(openSection == "perm") {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SettingCard {
             SettingRow(Icons.Filled.Bolt, Primary, "Shizuku 静默安装",
@@ -197,9 +204,9 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
         }
 
         }
-        GroupTitle("其他")
-        TaskHistorySection(vm)
-        ConfigSection(vm)
+        AnimatedVisibility(openSection == "task") { TaskHistorySection(vm) }
+        AnimatedVisibility(openSection == "config") { ConfigSection(vm) }
+        AnimatedVisibility(openSection == "update") {
         SettingCard {
             UpdateRow(vm)
             Divider()
@@ -214,6 +221,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
                 }
                 Icon(Icons.Filled.ChevronRight, null, tint = TextSub)
             }
+        }
         }
         Spacer(Modifier.height(8.dp))
     }
@@ -243,6 +251,26 @@ private fun CloudScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Uni
         SmbSection(vm)
         S3Section(vm)
         Spacer(Modifier.height(16.dp))
+    }
+}
+
+
+/** 设置网格磁贴：大圆角胶囊形，一屏排布主要入口 */
+@Composable
+private fun SettingTile(icon: ImageVector, tint: Color, title: String, sub: String,
+                        selected: Boolean, modifier: Modifier = Modifier,
+                        onClick: () -> Unit) {
+    val shape = RoundedCornerShape(24.dp)
+    Column(modifier.height(92.dp).clip(shape)
+        .background(if (selected) Accent else Glass)
+        .clickable(onClick = onClick).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(icon, null, Modifier.size(26.dp),
+            tint = if (selected) Color.White else tint)
+        Text(title, color = if (selected) Color.White else TextMain,
+            style = MaterialTheme.typography.titleSmall, maxLines = 1)
+        Text(sub, color = if (selected) Color.White.copy(alpha = 0.85f) else TextSub,
+            style = MaterialTheme.typography.bodySmall, maxLines = 1)
     }
 }
 
@@ -279,8 +307,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.8.0"
-        } catch (e: Exception) { "1.8.0" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.8.1"
+        } catch (e: Exception) { "1.8.1" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
