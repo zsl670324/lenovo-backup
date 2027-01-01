@@ -248,8 +248,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.4"
-        } catch (e: Exception) { "1.6.4" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.5"
+        } catch (e: Exception) { "1.6.5" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
@@ -316,15 +316,23 @@ private fun ConfigSection(vm: MainViewModel) {
     SettingCard {
         SettingRow(Icons.Filled.Settings, Primary, "配置导出 / 导入",
             "加密导出全部配置（网盘/S3/密码等），新装 App 导入一键恢复")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { mode = "export"; pwd = ""; pwd2 = ""
-                exportLauncher.launch("huxiao-backup-config.enc") }) { Text("导出配置") }
-            OutlinedButton(onClick = { mode = "import"; pwd = ""
-                importLauncher.launch(arrayOf("*/*")) }) { Text("导入配置") }
-            OutlinedButton(onClick = { mode = "cloud"; pwd = ""; pwd2 = "" }) {
-                Text("上传云端") }
-            OutlinedButton(onClick = { mode = "cloudImport"; pwd = ""; pwd2 = "" }) {
-                Text("从云端导入") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(modifier = Modifier.weight(1f),
+                onClick = { mode = "export"; pwd = ""; pwd2 = ""
+                exportLauncher.launch("huxiao-backup-config.enc") }) { Text("导出配置", maxLines = 1) }
+            OutlinedButton(modifier = Modifier.weight(1f),
+                onClick = { mode = "import"; pwd = ""
+                importLauncher.launch(arrayOf("*/*")) }) { Text("导入配置", maxLines = 1) }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(modifier = Modifier.weight(1f),
+                onClick = { mode = "cloud"; pwd = ""; pwd2 = "" }) {
+                Text("上传云端", maxLines = 1) }
+            OutlinedButton(modifier = Modifier.weight(1f),
+                onClick = { mode = "cloudImport"; pwd = ""; pwd2 = "" }) {
+                Text("从云端导入", maxLines = 1) }
         }
         if (vm.configStatus.isNotEmpty())
             Text(vm.configStatus, style = MaterialTheme.typography.bodySmall, color = TextSub)
