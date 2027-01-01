@@ -59,13 +59,13 @@ fun Modifier.glass(radius: Int = 22): Modifier {
 }
 
 private val Colors = lightColorScheme(
-    primary = Secondary, onPrimary = Color.White,
+    primary = Primary, onPrimary = Color.White,
     primaryContainer = Color(0xFFDDE7FF), onPrimaryContainer = TextMain,
-    secondary = Primary, onSecondary = Color.White,
+    secondary = Secondary, onSecondary = Color.White,
     secondaryContainer = Color(0xFFE9E3FF), onSecondaryContainer = TextMain,
     background = Bg, onBackground = TextMain, surface = Bg, onSurface = TextMain,
     surfaceVariant = Color(0xFFE5EBFA), onSurfaceVariant = TextSub,
-    surfaceContainer = Color(0xFFF6F8FF), surfaceContainerHigh = Color(0xFFF6F8FF),
+    surfaceContainer = Color.White, surfaceContainerHigh = Color.White,
     surfaceContainerHighest = Color(0xFFE5EBFA),
     outline = Color(0xFF7482A8), outlineVariant = Color(0xFFC9D3EC))
 
@@ -167,4 +167,19 @@ fun ProgressRing(percent: Int, modifier: Modifier = Modifier) {
 fun PageHeader(title: String) {
     Text(title, Modifier.padding(top = 12.dp, bottom = 4.dp),
         style = MaterialTheme.typography.headlineSmall)
+}
+
+/** 统一弹框：纯白底 + 深色文字 + 蓝紫按钮，与玻璃拟态主题一致 */
+@Composable
+fun GlassAlertDialog(onDismissRequest: () -> Unit,
+                     title: @Composable (() -> Unit)? = null,
+                     text: @Composable (() -> Unit)? = null,
+                     confirmButton: @Composable () -> Unit,
+                     dismissButton: @Composable (() -> Unit)? = null) {
+    AlertDialog(onDismissRequest = onDismissRequest,
+        title = title, text = text,
+        confirmButton = confirmButton, dismissButton = dismissButton,
+        shape = RoundedCornerShape(28.dp),
+        containerColor = Color.White,
+        titleContentColor = TextMain, textContentColor = TextSub)
 }

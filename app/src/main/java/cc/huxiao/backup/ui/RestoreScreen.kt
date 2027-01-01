@@ -109,7 +109,7 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
         if (vm.localDeleteText.isNotEmpty())
             Text(vm.localDeleteText, color = TextSub, style = MaterialTheme.typography.bodySmall)
         pendingDelete?.let { b ->
-            AlertDialog(onDismissRequest = { pendingDelete = null },
+            GlassAlertDialog(onDismissRequest = { pendingDelete = null },
                 title = { Text("删除本地备份？") },
                 text = { Text("${b.name}（${b.size}）将从本机删除，网盘上的副本不受影响。" +
                     "注意：若它是增量备份的基础包，删掉后后续增量包将无法拼齐恢复。") },
@@ -126,7 +126,7 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
         if (vm.pendingDecryptUri != null) {
             var pwd by remember { mutableStateOf("") }
             var showPwd by remember { mutableStateOf(false) }
-            AlertDialog(onDismissRequest = { vm.pendingDecryptUri = null },
+            GlassAlertDialog(onDismissRequest = { vm.pendingDecryptUri = null },
                 title = { Text("加密备份包") },
                 text = {
                     Column {
@@ -158,7 +158,7 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
             val picked = remember(vm.manualDestOptions) {
                 mutableStateMapOf<String, Boolean>().apply {
                     vm.manualDestOptions.forEach { put(it, true) } } }
-            AlertDialog(onDismissRequest = { vm.confirmManualDest(null) },
+            GlassAlertDialog(onDismissRequest = { vm.confirmManualDest(null) },
                 title = { Text("上传到哪里？") },
                 text = {
                     Column {
@@ -184,7 +184,7 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
         }
         // 手动上传冲突：服务端同名不同大小，覆盖/跳过/取消
         if (vm.manualConflicts.isNotEmpty()) {
-            AlertDialog(onDismissRequest = { vm.resolveManualConflicts(null) },
+            GlassAlertDialog(onDismissRequest = { vm.resolveManualConflicts(null) },
                 title = { Text("服务端已有同名文件") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

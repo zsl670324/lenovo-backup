@@ -7,6 +7,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -231,7 +233,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
 @Composable
 private fun SettingDialog(title: String, onDismiss: () -> Unit,
                           content: @Composable ColumnScope.() -> Unit) {
-    AlertDialog(onDismissRequest = onDismiss,
+    GlassAlertDialog(onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
             Column(Modifier.heightIn(max = 520.dp)
@@ -292,7 +294,11 @@ private fun SettingBar(icon: ImageVector, tint: Color, title: String, sub: Strin
 
 @Composable
 private fun SettingCard(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().glass().padding(horizontal = 14.dp, vertical = 12.dp),
+    Column(Modifier.fillMaxWidth().shadow(4.dp, RoundedCornerShape(22.dp),
+            ambientColor = Color(0xFF375AA8), spotColor = Color(0xFF375AA8))
+        .clip(RoundedCornerShape(22.dp)).background(Color.White)
+        .border(1.dp, GlassEdge, RoundedCornerShape(22.dp))
+        .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
 }
 
@@ -323,8 +329,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.8.3"
-        } catch (e: Exception) { "1.8.3" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.8.4"
+        } catch (e: Exception) { "1.8.4" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
@@ -349,7 +355,7 @@ private fun CrashLogRow(vm: MainViewModel) {
         OutlinedButton(onClick = { vm.refreshCrashLog(); show = true }) { Text("查看") }
     }
     if (show) {
-        AlertDialog(onDismissRequest = { show = false },
+        GlassAlertDialog(onDismissRequest = { show = false },
             title = { Text("崩溃日志") },
             text = {
                 Text(vm.crashLogText.ifEmpty { "无记录" },
@@ -424,7 +430,7 @@ private fun ConfigSection(vm: MainViewModel, embedded: Boolean = false) {
         }
     }
     if (mode == "cloud" || mode == "cloudImport" || (pendingUri != null && mode.isNotEmpty())) {
-        AlertDialog(onDismissRequest = { pendingUri = null; mode = "" },
+        GlassAlertDialog(onDismissRequest = { pendingUri = null; mode = "" },
             title = { Text(when (mode) { "export" -> "设置导出密码"; "cloud" -> "上传配置到云端"; "cloudImport" -> "从云端导入配置"; else -> "输入导入密码" }) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
