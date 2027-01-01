@@ -53,7 +53,13 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PageHeader("设置")
 
-        GroupTitle("存储")
+        var storageOpen by rememberSaveable { mutableStateOf(false) }
+        Row(verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().clickable { storageOpen = !storageOpen }) {
+            Box(Modifier.weight(1f)) { GroupTitle("存储") }
+            Icon(if (storageOpen) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null)
+        }
+        AnimatedVisibility(storageOpen) {
         SettingCard {
             SettingRow(Icons.Filled.Download, Secondary, "备份位置",
                 if (vm.destTreeUri == null) "Download/HuxiaoBackup/"
@@ -73,6 +79,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
                     Text(if (vm.cacheBusy) "清理中…" else "清理")
                 }
             }
+        }
         }
         GroupTitle("网盘")
         SettingCard {
@@ -279,8 +286,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.7.0"
-        } catch (e: Exception) { "1.7.0" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.7.1"
+        } catch (e: Exception) { "1.7.1" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
