@@ -248,8 +248,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.5"
-        } catch (e: Exception) { "1.6.5" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.6"
+        } catch (e: Exception) { "1.6.6" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
@@ -313,9 +313,18 @@ private fun ConfigSection(vm: MainViewModel) {
     val importLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) pendingUri = uri else mode = "" }
+    var configOpen by rememberSaveable { mutableStateOf(false) }
     SettingCard {
-        SettingRow(Icons.Filled.Settings, Primary, "配置导出 / 导入",
-            "加密导出全部配置（网盘/S3/密码等），新装 App 导入一键恢复")
+        Row(verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().clickable { configOpen = !configOpen }) {
+            Box(Modifier.weight(1f)) {
+                SettingRow(Icons.Filled.Settings, Primary, "配置导出 / 导入",
+                    "加密导出全部配置（网盘/S3/密码等），新装 App 导入一键恢复")
+            }
+            Icon(if (configOpen) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null)
+        }
+        AnimatedVisibility(configOpen) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(modifier = Modifier.weight(1f),
@@ -336,6 +345,8 @@ private fun ConfigSection(vm: MainViewModel) {
         }
         if (vm.configStatus.isNotEmpty())
             Text(vm.configStatus, style = MaterialTheme.typography.bodySmall, color = TextSub)
+        }
+        }
     }
     if (mode == "cloud" || mode == "cloudImport" || (pendingUri != null && mode.isNotEmpty())) {
         AlertDialog(onDismissRequest = { pendingUri = null; mode = "" },
