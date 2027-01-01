@@ -169,6 +169,35 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                 Text(vm.manualUploadResult, style = MaterialTheme.typography.bodySmall,
                     color = TextSub)
         }
+        // 手动上传选目的地：多个网盘配置时勾选
+        if (vm.manualDestOptions.isNotEmpty()) {
+            val picked = remember(vm.manualDestOptions) {
+                mutableStateMapOf<String, Boolean>().apply {
+                    vm.manualDestOptions.forEach { put(it, true) } } }
+            AlertDialog(onDismissRequest = { vm.confirmManualDest(null) },
+                title = { Text("上传到哪里？") },
+                text = {
+                    Column {
+                        vm.manualDestOptions.forEach { label ->
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                                    .clickable { picked[label] = !(picked[label] ?: false) }) {
+                                Checkbox(checked = picked[label] ?: false,
+                                    onCheckedChange = { picked[label] = it })
+                                Text(label)
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        vm.confirmManualDest(picked.filterValues { it }.keys) }) {
+                        Text("开始上传") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { vm.confirmManualDest(null) }) { Text("取消") }
+                })
+        }
         // 手动上传冲突：服务端同名不同大小，覆盖/跳过/取消
         if (vm.manualConflicts.isNotEmpty()) {
             AlertDialog(onDismissRequest = { vm.resolveManualConflicts(null) },

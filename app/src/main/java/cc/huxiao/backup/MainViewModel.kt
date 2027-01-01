@@ -567,6 +567,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var manualUploadResult by mutableStateOf("")
     // 冲突待决策：非空时恢复页弹窗，resolveManualConflicts(覆盖?)，null=取消全部
     var manualConflicts by mutableStateOf<List<String>>(emptyList())
+    // 多个网盘配置时手动上传先选目的地：非空时恢复页弹窗勾选
+    var manualDestOptions by mutableStateOf<List<String>>(emptyList())
+    private var pendingDestUri: Uri? = null
+    fun confirmManualDest(selected: Set<String>?) {
+        val uri = pendingDestUri; pendingDestUri = null; manualDestOptions = emptyList()
+        if (uri != null && !selected.isNullOrEmpty()) manualUpload(uri, selected)
+    }
     private var manualUploadJob: Job? = null
     private var pendingManual: PendingManualUpload? = null
 
@@ -608,13 +615,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 手动上传入口：文件选择器选的任意 .zip/.zip.enc，或备份记录每项的上传按钮 */
-    fun manualUpload(uri: Uri) {
+    fun manualUpload(uri: Uri, chosen: Set<String>? = null) {
         if (manualUploadBusy) return
         if (busy || restoreBusy || restoreOpening || installBusy) {
             manualUploadResult = "有备份/恢复任务进行中，请等它完成或取消后再手动上传"
             return
         }
-        val targets = manualTargets()
+        val allTargets = manualTargets()
+        if (chosen == null && allTargets.size > 1) {
+            pendingDestUri = uri
+            manualDestOptions = allTargets.map { it.label }
+            return
+        }
+        val targets = if (chosen == null) allTargets else allTargets.filter { it.label in chosen }
         if (targets.isEmpty()) {
             manualUploadResult = "还没有配置任何网盘目标：请先在设置页「网盘备份」里配置 WebDAV / SMB / S3"
             return
