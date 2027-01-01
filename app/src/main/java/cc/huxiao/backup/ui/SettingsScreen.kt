@@ -30,7 +30,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
     var showCloud by rememberSaveable { mutableStateOf(false) }
     BackHandler(enabled = showHelp || showCloud) { showHelp = false; showCloud = false }
     if (showHelp) {
-        HelpScreen(modifier) { showHelp = false }
+        HelpScreen(vm, modifier) { showHelp = false }
         return
     }
     if (showCloud) {
@@ -162,11 +162,12 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
         GroupTitle("记录")
         TaskHistorySection(vm)
 
+        GroupTitle("配置")
+        ConfigSection(vm)
+
         GroupTitle("关于")
         SettingCard {
             UpdateRow(vm)
-            Divider()
-            CrashLogRow(vm)
             Divider()
             Row(Modifier.fillMaxWidth().clickable { showHelp = true }
                 .padding(vertical = 4.dp),
@@ -247,8 +248,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.0"
-        } catch (e: Exception) { "1.6.0" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.1"
+        } catch (e: Exception) { "1.6.1" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
@@ -292,6 +293,63 @@ private fun CrashLogRow(vm: MainViewModel) {
                         enabled = vm.crashLogText.isNotEmpty()) { Text("清除") }
                     TextButton(onClick = { show = false }) { Text("关闭") }
                 }
+            })
+    }
+}
+
+/** 配置导出/导入：AES-256 加密文件，新装 App 输密码一键恢复全部配置 */
+@Composable
+private fun ConfigSection(vm: MainViewModel) {
+    var mode by rememberSaveable { mutableStateOf("") } // export / import
+    var pwd by rememberSaveable { mutableStateOf("") }
+    var pwd2 by rememberSaveable { mutableStateOf("") }
+    var pendingUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) pendingUri = uri else mode = "" }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) pendingUri = uri else mode = "" }
+    SettingCard {
+        SettingRow(Icons.Filled.Settings, Primary, "配置导出 / 导入",
+            "加密导出全部配置（网盘/S3/密码等），新装 App 导入一键恢复")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { mode = "export"; pwd = ""; pwd2 = ""
+                exportLauncher.launch("huxiao-backup-config.enc") }) { Text("导出配置") }
+            OutlinedButton(onClick = { mode = "import"; pwd = ""
+                importLauncher.launch(arrayOf("*/*")) }) { Text("导入配置") }
+        }
+        if (vm.configStatus.isNotEmpty())
+            Text(vm.configStatus, style = MaterialTheme.typography.bodySmall, color = TextSub)
+    }
+    if (pendingUri != null && mode.isNotEmpty()) {
+        AlertDialog(onDismissRequest = { pendingUri = null; mode = "" },
+            title = { Text(if (mode == "export") "设置导出密码" else "输入导入密码") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(pwd, { pwd = it }, Modifier.fillMaxWidth(),
+                        placeholder = { Text("密码") }, singleLine = true,
+                        visualTransformation = PasswordVisualTransformation())
+                    if (mode == "export") OutlinedTextField(pwd2, { pwd2 = it },
+                        Modifier.fillMaxWidth(), placeholder = { Text("再次输入确认") },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        isError = pwd2.isNotEmpty() && pwd != pwd2)
+                    Text("密码忘记无法恢复配置。", color = TextSub,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val uri = pendingUri!!
+                    if (mode == "export") vm.exportConfig(uri, pwd)
+                    else vm.importConfig(uri, pwd)
+                    pendingUri = null; mode = ""; pwd = ""; pwd2 = ""
+                }, enabled = pwd.isNotEmpty() && (mode != "export" || pwd == pwd2)) {
+                    Text(if (mode == "export") "导出" else "导入恢复") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUri = null; mode = "" }) { Text("取消") }
             })
     }
 }
@@ -493,7 +551,7 @@ private fun TaskHistorySection(vm: MainViewModel) {
 
 /** 全部说明集中一页：功能范围、权限用途、注意事项。 */
 @Composable
-private fun HelpScreen(modifier: Modifier, onBack: () -> Unit) {
+private fun HelpScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Unit) {
     Column(modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -535,6 +593,7 @@ private fun HelpScreen(modifier: Modifier, onBack: () -> Unit) {
             "清理不删备份包，但清理后需重新打开备份包。\n" +
             "• SHA-256：备份包内 manifest.json 含设备信息、各项清单与校验和；" +
             "备份页状态卡展开可查看并复制 zip 的 SHA-256 自行比对，恢复时不自动校验。")
+        SettingCard { CrashLogRow(vm) }
         Spacer(Modifier.height(16.dp))
     }
 }

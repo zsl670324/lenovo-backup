@@ -14,6 +14,7 @@ import cc.huxiao.backup.backup.InstalledApp
 import cc.huxiao.backup.backup.RootlessEngine
 import cc.huxiao.backup.core.BackupSelection
 import cc.huxiao.backup.core.CrashLog
+import cc.huxiao.backup.core.CryptoUtil
 import cc.huxiao.backup.core.SecureStore
 import cc.huxiao.backup.core.WebDavClient
 import cc.huxiao.backup.core.SmbClient
@@ -250,6 +251,106 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun clearCrashLog() {
         CrashLog.clearCrashLog(getApplication())
         crashLogText = ""
+    }
+
+    // ---- 配置导出/导入（加密）：新装 App 一键恢复全部配置 ----
+    var configStatus by mutableStateOf("")
+    private val secretKeys = listOf("webdav_password","smb_password",
+        "s3_access_key","s3_secret_key","appdata_password")
+
+    fun exportConfig(uri: Uri, password: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val root = org.json.JSONObject()
+                root.put("app", "huxiao-backup-config"); root.put("version", 1)
+                val pj = org.json.JSONObject()
+                prefs.all.forEach { (k, v) -> if (v != null) pj.put(k, v) }
+                root.put("prefs", pj)
+                val sj = org.json.JSONObject()
+                secretKeys.forEach { k ->
+                    val v = SecureStore.get(getApplication(), k)
+                    if (v.isNotEmpty()) sj.put(k, v) }
+                root.put("secrets", sj)
+                val tmp = File(getApplication<Application>().cacheDir, "cfg.json")
+                tmp.writeText(root.toString())
+                val enc = File(getApplication<Application>().cacheDir, "cfg.enc")
+                CryptoUtil.encryptFile(tmp, enc, password.toCharArray())
+                getApplication<Application>().contentResolver
+                    .openOutputStream(uri)?.use { out ->
+                        enc.inputStream().use { it.copyTo(out) } }
+                    ?: throw IllegalStateException("无法写入所选文件")
+                tmp.delete(); enc.delete()
+                withContext(Dispatchers.Main) {
+                    configStatus = "配置已加密导出（密码忘记无法恢复）" }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    configStatus = "导出失败：${e.message}" }
+            }
+        }
+    }
+
+    fun importConfig(uri: Uri, password: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val enc = File(getApplication<Application>().cacheDir, "cfg-in.enc")
+                getApplication<Application>().contentResolver
+                    .openInputStream(uri)?.use { ins ->
+                        enc.outputStream().use { ins.copyTo(it) } }
+                    ?: throw IllegalStateException("无法读取所选文件")
+                val tmp = File(getApplication<Application>().cacheDir, "cfg-in.json")
+                CryptoUtil.decryptFile(enc, tmp, password.toCharArray())
+                val root = org.json.JSONObject(tmp.readText())
+                if (root.optString("app") != "huxiao-backup-config")
+                    throw IllegalStateException("不是虎啸备份配置文件")
+                val pj = root.optJSONObject("prefs") ?: org.json.JSONObject()
+                val ed = prefs.edit()
+                pj.keys().forEach { k ->
+                    when (val v = pj.get(k)) {
+                        is Boolean -> ed.putBoolean(k, v)
+                        is Int -> ed.putInt(k, v)
+                        is Long -> ed.putLong(k, v)
+                        is Double -> ed.putFloat(k, v.toFloat())
+                        else -> ed.putString(k, v.toString())
+                    }
+                }
+                ed.apply()
+                val sj = root.optJSONObject("secrets") ?: org.json.JSONObject()
+                sj.keys().forEach { k ->
+                    SecureStore.put(getApplication(), k, sj.getString(k)) }
+                enc.delete(); tmp.delete()
+                withContext(Dispatchers.Main) {
+                    reloadConfigState()
+                    configStatus = "配置已恢复（网盘/S3/自动上传等已生效）" }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    configStatus = "导入失败（密码错误或文件不对）：${e.message}" }
+            }
+        }
+    }
+
+    private fun reloadConfigState() {
+        webDavUrl = prefs.getString("webdav_url", "") ?: ""
+        webDavUser = prefs.getString("webdav_user", "") ?: ""
+        webDavAutoUpload = prefs.getBoolean("webdav_auto", false)
+        smbHost = prefs.getString("smb_host", "") ?: ""
+        smbShare = prefs.getString("smb_share", "") ?: ""
+        smbSubDir = prefs.getString("smb_subdir", "") ?: ""
+        smbUser = prefs.getString("smb_user", "") ?: ""
+        smbDomain = prefs.getString("smb_domain", "") ?: ""
+        smbAutoUpload = prefs.getBoolean("smb_auto", false)
+        s3Endpoint = prefs.getString("s3_endpoint", "") ?: ""
+        s3Region = prefs.getString("s3_region", "") ?: ""
+        s3Bucket = prefs.getString("s3_bucket", "") ?: ""
+        s3Prefix = prefs.getString("s3_prefix", "") ?: ""
+        s3AutoUpload = prefs.getBoolean("s3_auto", false)
+        destLabel = prefs.getString("dest_label", "") ?: ""
+        destTreeUri = prefs.getString("dest_tree_uri", null)?.let { Uri.parse(it) }
+        webDavPassword = SecureStore.get(getApplication(), "webdav_password")
+        smbPassword = SecureStore.get(getApplication(), "smb_password")
+        s3AccessKey = SecureStore.get(getApplication(), "s3_access_key")
+        s3SecretKey = SecureStore.get(getApplication(), "s3_secret_key")
+        appDataPassword = SecureStore.get(getApplication(), "appdata_password")
+        appDataPasswordConfirm = appDataPassword
     }
 
     init {
