@@ -97,7 +97,7 @@ class S3Client(private val cfg: S3ConfigData) {
                 "SignedHeaders=$signedHeaders, Signature=$signature")
         conn.setRequestProperty("x-amz-content-sha256", payloadHash)
         conn.setRequestProperty("x-amz-date", amzDate)
-        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.6.7")
+        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.6.8")
         extraHeaders.forEach { (k2, v) -> conn.setRequestProperty(k2, v) }
         if (bodyLength >= 0) {
             conn.doOutput = true

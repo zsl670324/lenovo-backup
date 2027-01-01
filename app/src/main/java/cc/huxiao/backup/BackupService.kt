@@ -10,6 +10,8 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
+import android.net.wifi.WifiManager
 import androidx.core.app.NotificationCompat
 
 /**
@@ -20,6 +22,35 @@ import androidx.core.app.NotificationCompat
  * 备份与恢复互斥（ViewModel 守卫），同一时刻只有一个任务占用本服务。
  */
 class BackupService : Service() {
+
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+
+    private fun acquireLocks() {
+        runCatching {
+            if (wakeLock?.isHeld != true) {
+                wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
+                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "huxiao:backup")
+                    .apply { setReferenceCounted(false); acquire(6 * 60 * 60 * 1000L) }
+            }
+        }
+        runCatching {
+            if (wifiLock?.isHeld != true) {
+                @Suppress("DEPRECATION")
+                wifiLock = (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager)
+                    .createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "huxiao:backup")
+                    .apply { setReferenceCounted(false); acquire() }
+            }
+        }
+    }
+
+    private fun releaseLocks() {
+        runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+        runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
+        wakeLock = null; wifiLock = null
+    }
+
+    override fun onDestroy() { releaseLocks(); super.onDestroy() }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -32,6 +63,7 @@ class BackupService : Service() {
         val percent = intent?.getIntExtra(EXTRA_PERCENT, 0) ?: 0
         intent?.getStringExtra(EXTRA_TITLE)?.let { currentTitle = it }
         intent?.getStringExtra(EXTRA_CANCEL_LABEL)?.let { currentCancelLabel = it }
+        acquireLocks()
         val notif = buildNotification(this, text, percent)
         if (Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
