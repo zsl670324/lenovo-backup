@@ -31,8 +31,6 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
     val recent = vm.recentBackups
     var pendingDelete by remember { mutableStateOf<cc.huxiao.backup.RecentBackup?>(null) }
 
-    val zipLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.openRestorePackage(uri) }
     // 手动上传本地备份：选任意本地 .zip/.zip.enc，上传前逐个已配置目标查重
     val uploadLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.manualUpload(uri) }
@@ -58,7 +56,7 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                 IconTile(Icons.Filled.FolderOpen, Secondary)
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text("一键恢复", style = MaterialTheme.typography.titleMedium)
-                    Text("本地备份包 · 共 ${recent.size} 个", color = TextSub,
+                    Text("内置备份目录 · 共 ${recent.size} 个备份包", color = TextSub,
                         style = MaterialTheme.typography.bodySmall)
                 }
                 GradientPill(if (showLocal) "收起" else "查看本地备份", {
@@ -69,7 +67,7 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
             AnimatedVisibility(showLocal) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (recent.isEmpty())
-                        Text("暂无本地备份包，可选择其他文件恢复", color = TextSub,
+                        Text("暂无本地备份包，先去备份页备份一次", color = TextSub,
                             style = MaterialTheme.typography.bodySmall)
                     recent.forEach { b ->
                         Row(Modifier.fillMaxWidth().glass(18).padding(12.dp),
@@ -104,12 +102,6 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                                 }
                             }
                         }
-                    }
-                    TextButton(onClick = {
-                        zipLauncher.launch(arrayOf("application/zip",
-                            "application/octet-stream", "*/*"))
-                    }, enabled = !opening && !vm.restoreBusy) {
-                        Text("选择其他备份文件（.zip / .zip.enc）")
                     }
                 }
             }
