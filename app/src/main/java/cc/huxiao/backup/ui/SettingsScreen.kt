@@ -394,7 +394,6 @@ private fun ConfigSection(vm: MainViewModel) {
             confirmButton = {
                 TextButton(onClick = {
                     if (mode == "cloudImport") {
-                    if (mode == "cloudImport") {
                         vm.importConfigFromCloud(cloudImportPicked, pwd, cloudImportFile)
                     } else if (mode == "cloud") {
                         val sel = vm.configCloudTargets()
