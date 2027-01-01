@@ -189,7 +189,7 @@ class S3Client(private val cfg: S3ConfigData) {
         if (state != null && state.optLong("partSize", 16L * 1024 * 1024) != partSize) {
             runCatching {
                 val c = open("DELETE", key,
-                    listOf("uploadId" to state.getString("uploadId")), bodyLength = 0)
+                    listOf("uploadId" to state!!.getString("uploadId")), bodyLength = 0)
                 readBody(c); c.disconnect()
             }
             TransferState.clear(resumeFile)
