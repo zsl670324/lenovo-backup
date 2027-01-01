@@ -53,7 +53,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         PageHeader("设置")
 
-        var storageOpen by rememberSaveable { mutableStateOf(false) }
+        var storageOpen by rememberSaveable { mutableStateOf(true) }
         Row(verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth().clickable { storageOpen = !storageOpen }) {
             Box(Modifier.weight(1f)) { GroupTitle("存储") }
@@ -81,14 +81,14 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
             }
         }
         }
-        GroupTitle("网盘")
+        GroupTitle("网络存储")
         SettingCard {
             Row(Modifier.fillMaxWidth().clickable { showCloud = true }
                 .padding(vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 IconTile(Icons.Filled.Cloud, Primary)
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text("网盘备份", style = MaterialTheme.typography.titleMedium)
+                    Text("网络存储", style = MaterialTheme.typography.titleMedium)
                     Text(cloudSummary(vm), color = TextSub,
                         style = MaterialTheme.typography.bodySmall)
                 }
@@ -99,7 +99,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
         var permOpen by rememberSaveable { mutableStateOf(false) }
         Row(verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth().clickable { permOpen = !permOpen }) {
-            Box(Modifier.weight(1f)) { GroupTitle("安装与权限") }
+            Box(Modifier.weight(1f)) { GroupTitle("系统权限") }
             Icon(if (permOpen) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null)
         }
         AnimatedVisibility(permOpen) {
@@ -197,13 +197,9 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
         }
 
         }
-        GroupTitle("记录")
+        GroupTitle("其他")
         TaskHistorySection(vm)
-
-        GroupTitle("配置")
         ConfigSection(vm)
-
-        GroupTitle("关于")
         SettingCard {
             UpdateRow(vm)
             Divider()
@@ -241,7 +237,7 @@ private fun CloudScreen(vm: MainViewModel, modifier: Modifier, onBack: () -> Uni
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { Icon(Icons.Filled.ArrowBack, "返回") }
-            Text("网盘备份", style = MaterialTheme.typography.headlineSmall)
+            Text("网络存储", style = MaterialTheme.typography.headlineSmall)
         }
         WebDavSection(vm)
         SmbSection(vm)
@@ -276,18 +272,15 @@ private fun SettingRow(icon: ImageVector, tint: androidx.compose.ui.graphics.Col
 }
 
 @Composable
-private fun GroupTitle(text: String) {
-    Text(text, Modifier.padding(top = 4.dp), color = Primary,
-        style = MaterialTheme.typography.titleSmall)
-}
+private fun GroupTitle(text: String) = SectionTitle(text)
 
 @Composable
 private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.7.4"
-        } catch (e: Exception) { "1.7.4" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.8.0"
+        } catch (e: Exception) { "1.8.0" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {

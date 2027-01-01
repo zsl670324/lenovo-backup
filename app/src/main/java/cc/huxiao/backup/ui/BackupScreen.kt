@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,6 +17,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -94,16 +96,15 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
         PageHeader("备份")
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             item {
-                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(132.dp))
-                    Text("重要数据 · 随手备份", color = TextSub,
-                        style = MaterialTheme.typography.bodyMedium)
+                HeroCard(vm) {
+                    if (vm.includeMedia && vm.mediaTreeUris.isEmpty()) showMediaWarn = true
+                    else vm.startBackup()
                 }
             }
             item { StatusCard(vm) }
             item {
                 Column(Modifier.fillMaxWidth().glass().padding(8.dp)) {
-                    Text("数据备份", Modifier.padding(8.dp), style = MaterialTheme.typography.titleMedium)
+                    Text("备份内容", Modifier.padding(8.dp), style = MaterialTheme.typography.titleMedium)
                     CheckRow("照片 / 文件", Icons.Filled.Folder, Secondary, vm.includeMedia) { vm.includeMedia = it }
                     if (vm.includeMedia && vm.mediaTreeLabels.isEmpty()) {
                         Text("未选择目录", Modifier.padding(start = 16.dp),
@@ -126,6 +127,7 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
                     CheckRow("日历（JSON）", Icons.Filled.CalendarMonth, Secondary, vm.includeCalendar) { vm.includeCalendar = it }
                     CheckRow("系统设置（铃声/亮度等）", Icons.Filled.Settings, Primary, vm.includeSettings) { vm.includeSettings = it }
                     CheckRow("桌面清单（手动对照）", Icons.Filled.Apps, Cyan, vm.includeLauncher) { vm.includeLauncher = it }
+                    CheckRow("应用（APK，在下方选择）", Icons.Filled.Android, Secondary, vm.includeApk) { vm.includeApk = it }
                 }
             }
             item {
@@ -242,22 +244,60 @@ fun BackupScreen(vm: MainViewModel, modifier: Modifier) {
             if (vm.includeAppData) add("应用数据")
             add("应用 ${vm.selectedPkgs.size} 个")
         }.joinToString(" · ")
-        if (vm.busy) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${vm.progressPercent}%", style = MaterialTheme.typography.headlineMedium,
-                    color = Primary)
-                Spacer(Modifier.width(12.dp))
-                Text(vm.progressText, Modifier.weight(1f), color = TextSub)
-                OutlinedButton(onClick = { vm.cancelBackup() }) { Text("取消") }
+        if (!vm.busy) Text("已选：$summary", color = TextSub,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(bottom = 8.dp))
+    }
+}
+
+
+/** 首页核心卡：上次备份/状态/位置 + 唯一主操作（一键备份/取消/完成） */
+@Composable
+private fun HeroCard(vm: MainViewModel, onStart: () -> Unit) {
+    val has = vm.lastBackupMillis > 0 || vm.lastBackupText != "尚未备份"
+    val timeText = if (vm.lastBackupMillis > 0)
+        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(vm.lastBackupMillis))
+    else vm.lastBackupText.substringBefore(" ·")
+    Column(Modifier.fillMaxWidth().clip(androidx.compose.foundation.shape.RoundedCornerShape(26.dp))
+        .background(Accent).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Image(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(64.dp))
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(when {
+                        vm.busy -> "正在备份…"
+                        vm.backupDone -> "备份完成"
+                        has -> "上次备份 $timeText"
+                        else -> "尚未备份"
+                    }, color = Color.White, style = MaterialTheme.typography.titleLarge)
+                Text(listOf(vm.lastBackupSize, vm.lastBackupResult)
+                    .filter { it.isNotEmpty() }.joinToString(" · ")
+                    .ifEmpty { "重要数据 · 随手备份" },
+                    color = Color.White.copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.bodyMedium)
+                Text("备份位置：" + if (vm.destTreeUri == null) "Download/HuxiaoBackup/"
+                    else vm.destLabel.ifEmpty { "自选目录" },
+                    color = Color.White.copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.bodySmall)
             }
-            LinearProgressIndicator(progress = vm.progressPercent / 100f,
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp))
-        } else {
-            Text(summary, color = TextSub, style = MaterialTheme.typography.bodySmall)
-            GradientButton("立即备份", Icons.Filled.CloudUpload, {
-                if (vm.includeMedia && vm.mediaTreeUris.isEmpty()) showMediaWarn = true
-                else vm.startBackup()
-            }, Modifier.padding(bottom = 8.dp))
+            if (vm.busy) ProgressRing(vm.progressPercent)
+            else if (vm.backupDone) Icon(Icons.Filled.CheckCircle, null,
+                Modifier.size(44.dp), tint = Color.White)
+        }
+        when {
+            vm.busy -> {
+                if (vm.progressText.isNotEmpty())
+                    Text(vm.progressText, color = Color.White,
+                        style = MaterialTheme.typography.bodyMedium)
+                WhitePillButton("取消备份", Icons.Filled.Close, { vm.cancelBackup() })
+            }
+            vm.backupDone -> {
+                if (vm.backupDetail.isNotEmpty())
+                    Text(vm.backupDetail, color = Color.White,
+                        style = MaterialTheme.typography.bodySmall)
+                WhitePillButton("完成", Icons.Filled.Check, { vm.backupDone = false })
+            }
+            else -> WhitePillButton("一键备份", Icons.Filled.CloudUpload, onStart)
         }
     }
 }

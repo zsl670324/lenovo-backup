@@ -65,7 +65,7 @@ fun AppRoot(vm: MainViewModel = viewModel()) {
                         .then(if (on) Modifier.background(Accent) else Modifier)
                         .selectable(on, role = Role.Tab) { tab = i }.padding(vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(icon, null, tint = if (on) Color.White else TextSub)
+                        Icon(icon, label, tint = if (on) Color.White else TextSub)
                         Text(label, color = if (on) Color.White else TextSub,
                             style = MaterialTheme.typography.labelMedium)
                     }

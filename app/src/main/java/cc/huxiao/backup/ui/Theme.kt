@@ -129,6 +129,39 @@ fun OutlineGlassButton(text: String, icon: ImageVector, onClick: () -> Unit) {
     }
 }
 
+/** 分组标题：各页统一 */
+@Composable
+fun SectionTitle(text: String) {
+    Text(text, Modifier.padding(top = 4.dp), color = Primary,
+        style = MaterialTheme.typography.titleSmall)
+}
+
+/** 渐变卡片上的白色主按钮（首页一键备份/完成） */
+@Composable
+fun WhitePillButton(text: String, icon: ImageVector, onClick: () -> Unit,
+                    modifier: Modifier = Modifier, enabled: Boolean = true) {
+    Row(modifier.fillMaxWidth().heightIn(min = 56.dp).clip(CircleShape)
+        .background(Color.White.copy(alpha = if (enabled) 1f else 0.5f))
+        .clickable(enabled = enabled, onClick = onClick).padding(12.dp),
+        Arrangement.Center, Alignment.CenterVertically) {
+        Icon(icon, null, tint = Primary)
+        Spacer(Modifier.width(10.dp))
+        Text(text, color = Primary, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+/** 环形进度（备份/恢复执行中） */
+@Composable
+fun ProgressRing(percent: Int, modifier: Modifier = Modifier) {
+    Box(modifier.size(84.dp), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(progress = { percent / 100f },
+            Modifier.fillMaxSize(), color = Color.White,
+            trackColor = Color.White.copy(alpha = 0.3f), strokeWidth = 7.dp)
+        Text("$percent%", color = Color.White,
+            style = MaterialTheme.typography.titleMedium)
+    }
+}
+
 /** 一级页面标题（无返回箭头） */
 @Composable
 fun PageHeader(title: String) {

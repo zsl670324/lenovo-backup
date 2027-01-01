@@ -20,8 +20,8 @@ android {
         applicationId = "cc.huxiao.backup"
         minSdk = 29
         targetSdk = 34
-        versionCode = 47
-        versionName = "1.7.5"
+        versionCode = 48
+        versionName = "1.8.0"
     }
 
     signingConfigs {

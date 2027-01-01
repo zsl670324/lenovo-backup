@@ -56,25 +56,35 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                 }
             }
             (if (vm.restoreShowAll) recent else recent.take(3)).forEach { b ->
-                Row(Modifier.fillMaxWidth().glass()
-                    .clickable(enabled = !opening && !vm.restoreBusy, onClickLabel = "恢复此备份") { vm.openRestorePackage(b.uri) }
-                    .padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().glass().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
                     IconTile(Icons.Filled.History, Primary)
                     Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                         Text(b.time)
                         Text(b.name, color = TextSub, style = MaterialTheme.typography.bodySmall)
                         Text(b.size, color = TextSub, style = MaterialTheme.typography.bodySmall)
                     }
-                    IconButton(onClick = { vm.manualUpload(b.uri) },
-                        enabled = !vm.manualUploadBusy && !opening && !vm.restoreBusy) {
-                        Icon(Icons.Filled.CloudUpload, "手动上传此备份到网盘")
-                    }
-                    IconButton(onClick = { pendingDelete = b },
-                        enabled = !vm.manualUploadBusy && !opening && !vm.restoreBusy && !vm.busy) {
-                        Icon(Icons.Filled.Delete, "删除本地备份")
-                    }
                     GradientPill("恢复", { vm.openRestorePackage(b.uri) },
                         enabled = !opening && !vm.restoreBusy)
+                    Box {
+                        var menuOpen by remember { mutableStateOf(false) }
+                        IconButton(onClick = { menuOpen = true },
+                            enabled = !vm.manualUploadBusy && !opening && !vm.restoreBusy) {
+                            Icon(Icons.Filled.MoreVert, "更多操作")
+                        }
+                        DropdownMenu(expanded = menuOpen,
+                            onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("上传到网盘") },
+                                leadingIcon = { Icon(Icons.Filled.CloudUpload, null) },
+                                onClick = { menuOpen = false; vm.manualUpload(b.uri) })
+                            DropdownMenuItem(
+                                text = { Text("删除本地备份") },
+                                leadingIcon = { Icon(Icons.Filled.Delete, null) },
+                                enabled = !vm.busy,
+                                onClick = { menuOpen = false; pendingDelete = b })
+                        }
+                    }
                 }
             }
         }
@@ -94,12 +104,21 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                     TextButton(onClick = { pendingDelete = null }) { Text("取消") }
                 })
         }
-        OutlinedButton(onClick = {
-            zipLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
-        }, enabled = !opening && !vm.restoreBusy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
-            Icon(Icons.Filled.FolderOpen, null)
-            Spacer(Modifier.width(8.dp))
-            Text("从文件选择 .zip / .zip.enc")
+        SectionTitle("恢复来源")
+        Column(Modifier.fillMaxWidth().glass().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconTile(Icons.Filled.FolderOpen, Secondary)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text("本地恢复", style = MaterialTheme.typography.titleMedium)
+                    Text("选择 .zip / .zip.enc 备份文件", color = TextSub,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                OutlinedButton(onClick = {
+                    zipLauncher.launch(arrayOf("application/zip",
+                        "application/octet-stream", "*/*"))
+                }, enabled = !opening && !vm.restoreBusy) { Text("选择文件") }
+            }
         }
         if (vm.pendingDecryptUri != null) {
             var pwd by remember { mutableStateOf("") }
@@ -130,44 +149,6 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                 dismissButton = {
                     TextButton(onClick = { vm.pendingDecryptUri = null }) { Text("取消") }
                 })
-        }
-        // 手动上传本地备份：已备份好的文件补传到已配置网盘，上传前查重
-        Column(Modifier.fillMaxWidth().glass().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconTile(Icons.Filled.CloudUpload, Cyan)
-                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                    Text("手动上传本地备份", style = MaterialTheme.typography.titleMedium)
-                    Text("传到已配置的 WebDAV/SMB/S3；服务端已有相同文件自动跳过，" +
-                        "同名不同大小会先问你。备份记录每项右侧也可直接上传",
-                        color = TextSub, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            OutlinedButton(onClick = {
-                uploadLauncher.launch(arrayOf("application/zip",
-                    "application/octet-stream", "*/*"))
-            }, enabled = !vm.manualUploadBusy && !opening && !vm.restoreBusy,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
-                Icon(Icons.Filled.UploadFile, null)
-                Spacer(Modifier.width(8.dp))
-                Text(if (vm.manualUploadBusy) "处理中…" else "选择本地备份文件上传")
-            }
-            if (vm.manualUploadBusy) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${vm.manualUploadPercent}%",
-                        style = MaterialTheme.typography.headlineMedium, color = Primary)
-                    Spacer(Modifier.width(12.dp))
-                    Text(vm.manualUploadText, color = TextSub,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f))
-                    OutlinedButton(onClick = { vm.cancelManualUpload() }) { Text("取消") }
-                }
-                LinearProgressIndicator(progress = vm.manualUploadPercent / 100f,
-                    modifier = Modifier.fillMaxWidth())
-            }
-            if (vm.manualUploadResult.isNotEmpty())
-                Text(vm.manualUploadResult, style = MaterialTheme.typography.bodySmall,
-                    color = TextSub)
         }
         // 手动上传选目的地：多个网盘配置时勾选
         if (vm.manualDestOptions.isNotEmpty()) {
@@ -312,6 +293,45 @@ fun RestoreScreen(vm: MainViewModel, modifier: Modifier) {
                         enabled = !vm.s3Busy && !opening && !vm.restoreBusy)
                 }
             }
+        }
+        SectionTitle("手动上传")
+        // 手动上传本地备份：已备份好的文件补传到已配置网盘，上传前查重
+        Column(Modifier.fillMaxWidth().glass().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconTile(Icons.Filled.CloudUpload, Cyan)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text("手动上传本地备份", style = MaterialTheme.typography.titleMedium)
+                    Text("传到已配置的 WebDAV/SMB/S3；服务端已有相同文件自动跳过，" +
+                        "同名不同大小会先问你。备份记录的更多菜单也可直接上传",
+                        color = TextSub, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            OutlinedButton(onClick = {
+                uploadLauncher.launch(arrayOf("application/zip",
+                    "application/octet-stream", "*/*"))
+            }, enabled = !vm.manualUploadBusy && !opening && !vm.restoreBusy,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+                Icon(Icons.Filled.UploadFile, null)
+                Spacer(Modifier.width(8.dp))
+                Text(if (vm.manualUploadBusy) "处理中…" else "选择本地备份文件上传")
+            }
+            if (vm.manualUploadBusy) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${vm.manualUploadPercent}%",
+                        style = MaterialTheme.typography.headlineMedium, color = Primary)
+                    Spacer(Modifier.width(12.dp))
+                    Text(vm.manualUploadText, color = TextSub,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f))
+                    OutlinedButton(onClick = { vm.cancelManualUpload() }) { Text("取消") }
+                }
+                LinearProgressIndicator(progress = vm.manualUploadPercent / 100f,
+                    modifier = Modifier.fillMaxWidth())
+            }
+            if (vm.manualUploadResult.isNotEmpty())
+                Text(vm.manualUploadResult, style = MaterialTheme.typography.bodySmall,
+                    color = TextSub)
         }
         if (opening) {
             Row(verticalAlignment = Alignment.CenterVertically) {
