@@ -328,11 +328,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 从选定的云端下载配置加密文件并导入恢复 */
-    fun importConfigFromCloud(label: String, password: String) {
+    var configCloudFiles by mutableStateOf<List<String>>(emptyList())
+    var configCloudFilesLabel by mutableStateOf("")
+    fun loadConfigCloudFiles(label: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val name = "huxiao-backup-config.enc"
+                val names = when (label) {
+                    "WebDAV" -> webDavConfig()?.let {
+                        WebDavClient(it.url, it.user, it.password).listBackups()
+                            .map { f -> f.name } } ?: emptyList()
+                    "SMB" -> smbConfig()?.let {
+                        SmbClient(it).listBackups().map { f -> f.name } } ?: emptyList()
+                    "S3" -> s3Config()?.let {
+                        S3Client(it).listBackups().map { f -> f.name } } ?: emptyList()
+                    else -> emptyList()
+                }.filter { it.contains("-config") && it.endsWith(".enc") }
+                withContext(Dispatchers.Main) {
+                    configCloudFiles = names; configCloudFilesLabel = label
+                    if (names.isEmpty())
+                        configStatus = "$label 上还没有配置文件，先上传一次"
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    configStatus = "读取 $label 配置列表失败：${e.message}" }
+            }
+        }
+    }
+
+    /** 从选定的云端下载配置加密文件并导入恢复 */
+    fun importConfigFromCloud(label: String, password: String, fileName: String = "huxiao-backup-config.enc") {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val name = fileName
                 val enc = File(getApplication<Application>().cacheDir, "cfg-cloud.enc")
                 if (enc.exists()) enc.delete()
                 withContext(Dispatchers.Main) {
@@ -415,19 +442,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 root.put("secrets", sj)
                 val tmp = File(getApplication<Application>().cacheDir, "cfg.json")
                 tmp.writeText(root.toString())
-                val enc = File(getApplication<Application>().cacheDir,
-                    "huxiao-backup-config.enc")
+                val code = (1000..9999).random()
+                val encName = "huxiao-backup-config-$code.enc"
+                val enc = File(getApplication<Application>().cacheDir, encName)
                 CryptoUtil.encryptFile(tmp, enc, password.toCharArray())
                 val done = mutableListOf<String>()
                 targets.forEach { t ->
                     withContext(Dispatchers.Main) {
                         configStatus = "正在上传配置到 ${t.label}…" }
-                    t.upload(enc, enc.name, null, { false }) { }
+                    t.upload(enc, encName, null, { false }) { }
                     done += t.label
                 }
                 tmp.delete(); enc.delete()
                 withContext(Dispatchers.Main) {
-                    configStatus = "配置已加密上传到：${done.joinToString("、")}" }
+                    configStatus = "配置已加密上传到：${done.joinToString("、")}（文件 $encName）" }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
                     configStatus = "配置上传失败：${e.message}" }

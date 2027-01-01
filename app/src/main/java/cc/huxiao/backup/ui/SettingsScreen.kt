@@ -248,8 +248,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.3"
-        } catch (e: Exception) { "1.6.3" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.4"
+        } catch (e: Exception) { "1.6.4" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
@@ -306,6 +306,7 @@ private fun ConfigSection(vm: MainViewModel) {
     var pendingUri by remember { mutableStateOf<android.net.Uri?>(null) }
     val cloudPicked = remember { mutableStateMapOf<String, Boolean>() }
     var cloudImportPicked by remember { mutableStateOf("") }
+    var cloudImportFile by remember { mutableStateOf("") }
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) pendingUri = uri else mode = "" }
@@ -349,10 +350,25 @@ private fun ConfigSection(vm: MainViewModel) {
                         targets.forEach { label ->
                             Row(verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth().clickable {
-                                    cloudImportPicked = label }) {
+                                    cloudImportPicked = label; cloudImportFile = ""; vm.loadConfigCloudFiles(label) }) {
                                 RadioButton(selected = cloudImportPicked == label,
-                                    onClick = { cloudImportPicked = label })
+                                    onClick = { cloudImportPicked = label; cloudImportFile = ""
+                                        vm.loadConfigCloudFiles(label) })
                                 Text(label)
+                            }
+                        }
+                    }
+                    if (mode == "cloudImport" && vm.configCloudFilesLabel == cloudImportPicked) {
+                        if (vm.configCloudFiles.isEmpty())
+                            Text("该云端暂无配置文件（或读取中…）",
+                                style = MaterialTheme.typography.bodySmall)
+                        vm.configCloudFiles.forEach { fn ->
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    cloudImportFile = fn }) {
+                                RadioButton(selected = cloudImportFile == fn,
+                                    onClick = { cloudImportFile = fn })
+                                Text(fn, style = MaterialTheme.typography.bodySmall)
                             }
                         }
                     }
@@ -385,15 +401,16 @@ private fun ConfigSection(vm: MainViewModel) {
                         targets.forEach { label ->
                             Row(verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth().clickable {
-                                    cloudImportPicked = label }) {
+                                    cloudImportPicked = label; cloudImportFile = ""; vm.loadConfigCloudFiles(label) }) {
                                 RadioButton(selected = cloudImportPicked == label,
-                                    onClick = { cloudImportPicked = label })
+                                    onClick = { cloudImportPicked = label; cloudImportFile = ""
+                                        vm.loadConfigCloudFiles(label) })
                                 Text(label)
                             }
                         }
                     }
                     if (mode == "cloudImport") {
-                        vm.importConfigFromCloud(cloudImportPicked, pwd)
+                        vm.importConfigFromCloud(cloudImportPicked, pwd, cloudImportFile)
                     } else if (mode == "cloud") {
                         val sel = vm.configCloudTargets()
                             .filter { cloudPicked[it] ?: true }.toSet()
@@ -408,7 +425,7 @@ private fun ConfigSection(vm: MainViewModel) {
                     (mode == "import" || mode == "cloudImport" || pwd == pwd2) &&
                     (mode != "cloud" || vm.configCloudTargets()
                         .any { cloudPicked[it] ?: true }) &&
-                    (mode != "cloudImport" || cloudImportPicked.isNotEmpty())) {
+                    (mode != "cloudImport" || (cloudImportPicked.isNotEmpty() && cloudImportFile.isNotEmpty()))) {
                     Text(when (mode) { "export" -> "导出"; "cloud" -> "上传"; "cloudImport" -> "导入恢复"; else -> "导入恢复" }) }
             },
             dismissButton = {

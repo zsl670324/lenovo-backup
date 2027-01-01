@@ -30,7 +30,7 @@ class WebDavClient(baseUrl: String, private val user: String, private val passwo
         conn.connectTimeout = 20_000
         conn.readTimeout = 60_000
         conn.setRequestProperty("Authorization", authHeader())
-        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.6.3")
+        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.6.4")
         return conn
     }
 
@@ -80,7 +80,7 @@ class WebDavClient(baseUrl: String, private val user: String, private val passwo
             val name = display ?: href.trimEnd('/').substringAfterLast('/')
                 .let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
             if (!name.startsWith("huxiao-backup-")) continue
-            if (!name.endsWith(".zip") && !name.endsWith(".zip.enc")) continue
+            if (!name.endsWith(".zip") && !name.endsWith(".zip.enc") && !name.endsWith("-config.enc") && !Regex(".*-config-\\d{4}\\.enc").matches(name)) continue
             val size = Regex("(?is)<(?:\\w+:)?getcontentlength>(\\d+)</(?:\\w+:)?getcontentlength>")
                 .find(b)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
             out += RemoteFile(name, href, size)

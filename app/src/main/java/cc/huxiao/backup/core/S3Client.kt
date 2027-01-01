@@ -97,7 +97,7 @@ class S3Client(private val cfg: S3ConfigData) {
                 "SignedHeaders=$signedHeaders, Signature=$signature")
         conn.setRequestProperty("x-amz-content-sha256", payloadHash)
         conn.setRequestProperty("x-amz-date", amzDate)
-        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.6.3")
+        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.6.4")
         extraHeaders.forEach { (k2, v) -> conn.setRequestProperty(k2, v) }
         if (bodyLength >= 0) {
             conn.doOutput = true
@@ -138,7 +138,7 @@ class S3Client(private val cfg: S3ConfigData) {
             val key = Regex("<Key>(.*?)</Key>").find(block)?.groupValues?.get(1) ?: continue
             val name = key.substringAfterLast('/')
             if (!name.startsWith("huxiao-backup-")) continue
-            if (!name.endsWith(".zip") && !name.endsWith(".zip.enc")) continue
+            if (!name.endsWith(".zip") && !name.endsWith(".zip.enc") && !name.endsWith("-config.enc") && !Regex(".*-config-\\d{4}\\.enc").matches(name)) continue
             val size = Regex("<Size>(\\d+)</Size>").find(block)
                 ?.groupValues?.get(1)?.toLongOrNull() ?: 0L
             out += RemoteFile(name, size)
