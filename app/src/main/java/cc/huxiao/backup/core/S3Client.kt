@@ -34,7 +34,7 @@ class S3Client(private val cfg: S3ConfigData) {
 
     private val endpoint = cfg.endpoint.trim().trimEnd('/')
     private val prefix = cfg.prefix.trim().trim('/').let { if (it.isEmpty()) "" else "$it/" }
-    private val partSize = 16L * 1024 * 1024
+    private val partSize = 8L * 1024 * 1024
 
     private fun enc(s: String): String =
         URLEncoder.encode(s, "UTF-8").replace("+", "%20").replace("*", "%2A")
@@ -91,13 +91,13 @@ class S3Client(private val cfg: S3ConfigData) {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.connectTimeout = 20_000
-        conn.readTimeout = 120_000
+        conn.readTimeout = 300_000
         conn.setRequestProperty("Authorization",
             "AWS4-HMAC-SHA256 Credential=${cfg.accessKey.trim()}/$scope, " +
                 "SignedHeaders=$signedHeaders, Signature=$signature")
         conn.setRequestProperty("x-amz-content-sha256", payloadHash)
         conn.setRequestProperty("x-amz-date", amzDate)
-        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.6.6")
+        conn.setRequestProperty("User-Agent", "HuxiaoBackup/1.6.7")
         extraHeaders.forEach { (k2, v) -> conn.setRequestProperty(k2, v) }
         if (bodyLength >= 0) {
             conn.doOutput = true
@@ -223,20 +223,33 @@ class S3Client(private val cfg: S3ConfigData) {
                     throw kotlinx.coroutines.CancellationException("已取消")
                 val offset = (n - 1) * partSize
                 val len = minOf(partSize, total - offset)
-                val conn = open("PUT", key, listOf(
-                    "partNumber" to n.toString(), "uploadId" to uploadId),
-                    bodyLength = len)
-                val base = sentBytes
-                streamRaf(raf, offset, len, conn, isCancelled) { sent ->
-                    onProgress(((base + sent) * 100 / total).toInt())
+                var etag: String? = null
+                var lastErr: Exception? = null
+                for (attempt in 1..4) {
+                    try {
+                        val conn = open("PUT", key, listOf(
+                            "partNumber" to n.toString(), "uploadId" to uploadId),
+                            bodyLength = len)
+                        val base = sentBytes
+                        streamRaf(raf, offset, len, conn, isCancelled) { sent ->
+                            onProgress(((base + sent) * 100 / total).toInt())
+                        }
+                        val code = conn.responseCode
+                        val et = conn.getHeaderField("ETag")?.trim('"')
+                        val body = readBody(conn); conn.disconnect()
+                        if (code !in 200..299 || et.isNullOrEmpty())
+                            throw IllegalStateException(
+                                "S3 上传分片 $n 失败：服务器返回 $code ${body.take(200)}")
+                        etag = et; lastErr = null; break
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) {
+                        lastErr = e
+                        if (attempt < 4) Thread.sleep(attempt * 3000L)
+                    }
                 }
-                val code = conn.responseCode
-                val etag = conn.getHeaderField("ETag")?.trim('"')
-                val body = readBody(conn); conn.disconnect()
-                if (code !in 200..299 || etag.isNullOrEmpty())
-                    throw IllegalStateException(
-                        "S3 上传分片 $n 失败：服务器返回 $code ${body.take(200)}" +
-                            "（断点已保留，下次自动续传）")
+                if (etag == null) throw IllegalStateException(
+                    "S3 上传分片 $n 重试4次仍失败：${lastErr?.message}" +
+                        "（断点已保留，下次自动续传）")
                 doneParts[n] = etag
                 sentBytes += len
                 saveState() // 每片确认后落盘，进程被杀也能续
