@@ -248,8 +248,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.1"
-        } catch (e: Exception) { "1.6.1" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.2"
+        } catch (e: Exception) { "1.6.2" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
@@ -304,6 +304,7 @@ private fun ConfigSection(vm: MainViewModel) {
     var pwd by rememberSaveable { mutableStateOf("") }
     var pwd2 by rememberSaveable { mutableStateOf("") }
     var pendingUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    val cloudPicked = remember { mutableStateMapOf<String, Boolean>() }
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) pendingUri = uri else mode = "" }
@@ -318,35 +319,61 @@ private fun ConfigSection(vm: MainViewModel) {
                 exportLauncher.launch("huxiao-backup-config.enc") }) { Text("导出配置") }
             OutlinedButton(onClick = { mode = "import"; pwd = ""
                 importLauncher.launch(arrayOf("*/*")) }) { Text("导入配置") }
+            OutlinedButton(onClick = { mode = "cloud"; pwd = ""; pwd2 = "" }) {
+                Text("上传云端") }
         }
         if (vm.configStatus.isNotEmpty())
             Text(vm.configStatus, style = MaterialTheme.typography.bodySmall, color = TextSub)
     }
-    if (pendingUri != null && mode.isNotEmpty()) {
+    if (mode == "cloud" || (pendingUri != null && mode.isNotEmpty())) {
         AlertDialog(onDismissRequest = { pendingUri = null; mode = "" },
-            title = { Text(if (mode == "export") "设置导出密码" else "输入导入密码") },
+            title = { Text(when (mode) { "export" -> "设置导出密码"; "cloud" -> "上传配置到云端"; else -> "输入导入密码" }) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(pwd, { pwd = it }, Modifier.fillMaxWidth(),
                         placeholder = { Text("密码") }, singleLine = true,
                         visualTransformation = PasswordVisualTransformation())
-                    if (mode == "export") OutlinedTextField(pwd2, { pwd2 = it },
+                    if (mode == "export" || mode == "cloud") OutlinedTextField(pwd2, { pwd2 = it },
                         Modifier.fillMaxWidth(), placeholder = { Text("再次输入确认") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         isError = pwd2.isNotEmpty() && pwd != pwd2)
+                    if (mode == "cloud") {
+                        val targets = vm.configCloudTargets()
+                        if (targets.isEmpty()) Text("还没有配置网盘，先在网盘备份里配置。",
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall)
+                        targets.forEach { label ->
+                            Row(verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    cloudPicked[label] = !(cloudPicked[label] ?: true) }) {
+                                Checkbox(checked = cloudPicked[label] ?: true,
+                                    onCheckedChange = { cloudPicked[label] = it })
+                                Text(label)
+                            }
+                        }
+                    }
                     Text("密码忘记无法恢复配置。", color = TextSub,
                         style = MaterialTheme.typography.bodySmall)
                 }
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val uri = pendingUri!!
-                    if (mode == "export") vm.exportConfig(uri, pwd)
-                    else vm.importConfig(uri, pwd)
+                    if (mode == "cloud") {
+                        val sel = vm.configCloudTargets()
+                            .filter { cloudPicked[it] ?: true }.toSet()
+                        vm.uploadConfigToCloud(pwd, sel)
+                    } else {
+                        val uri = pendingUri!!
+                        if (mode == "export") vm.exportConfig(uri, pwd)
+                        else vm.importConfig(uri, pwd)
+                    }
                     pendingUri = null; mode = ""; pwd = ""; pwd2 = ""
-                }, enabled = pwd.isNotEmpty() && (mode != "export" || pwd == pwd2)) {
-                    Text(if (mode == "export") "导出" else "导入恢复") }
+                }, enabled = pwd.isNotEmpty() &&
+                    (mode == "import" || pwd == pwd2) &&
+                    (mode != "cloud" || vm.configCloudTargets()
+                        .any { cloudPicked[it] ?: true })) {
+                    Text(when (mode) { "export" -> "导出"; "cloud" -> "上传"; else -> "导入恢复" }) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingUri = null; mode = "" }) { Text("取消") }

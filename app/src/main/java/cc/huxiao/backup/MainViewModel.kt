@@ -328,6 +328,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 配置加密文件手动上传云端：目的地由 UI 勾选传入 */
+    fun configCloudTargets(): List<String> = manualTargets().map { it.label }
+
+    fun uploadConfigToCloud(password: String, chosen: Set<String>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val targets = manualTargets().filter { it.label in chosen }
+                if (targets.isEmpty()) throw IllegalStateException("未选择云端或未配置网盘")
+                val root = org.json.JSONObject()
+                root.put("app", "huxiao-backup-config"); root.put("version", 1)
+                val pj = org.json.JSONObject()
+                prefs.all.forEach { (k, v) -> if (v != null) pj.put(k, v) }
+                root.put("prefs", pj)
+                val sj = org.json.JSONObject()
+                secretKeys.forEach { k ->
+                    val v = SecureStore.get(getApplication(), k)
+                    if (v.isNotEmpty()) sj.put(k, v) }
+                root.put("secrets", sj)
+                val tmp = File(getApplication<Application>().cacheDir, "cfg.json")
+                tmp.writeText(root.toString())
+                val enc = File(getApplication<Application>().cacheDir,
+                    "huxiao-backup-config.enc")
+                CryptoUtil.encryptFile(tmp, enc, password.toCharArray())
+                val done = mutableListOf<String>()
+                targets.forEach { t ->
+                    withContext(Dispatchers.Main) {
+                        configStatus = "正在上传配置到 ${t.label}…" }
+                    t.upload(enc, enc.name, null, { false }) { }
+                    done += t.label
+                }
+                tmp.delete(); enc.delete()
+                withContext(Dispatchers.Main) {
+                    configStatus = "配置已加密上传到：${done.joinToString("、")}" }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    configStatus = "配置上传失败：${e.message}" }
+            }
+        }
+    }
+
     private fun reloadConfigState() {
         webDavUrl = prefs.getString("webdav_url", "") ?: ""
         webDavUser = prefs.getString("webdav_user", "") ?: ""
