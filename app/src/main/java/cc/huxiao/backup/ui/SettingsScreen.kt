@@ -7,7 +7,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -62,7 +61,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier) {
         Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp))
             .background(Accent).padding(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("虎啸备份", color = Color.White,
+            Text("一键备份", color = Color.White,
                 style = MaterialTheme.typography.titleLarge)
             Text("备份位置：" + if (vm.destTreeUri == null) "Download/HuxiaoBackup/"
                 else vm.destLabel,
@@ -293,9 +292,7 @@ private fun SettingBar(icon: ImageVector, tint: Color, title: String, sub: Strin
 
 @Composable
 private fun SettingCard(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth()
-        .clip(RoundedCornerShape(22.dp)).background(Color.White)
-        .border(1.dp, GlassEdge, RoundedCornerShape(22.dp))
+    Column(Modifier.fillMaxWidth().glass()
         .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
 }
@@ -327,8 +324,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.8.5"
-        } catch (e: Exception) { "1.8.5" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.8.6"
+        } catch (e: Exception) { "1.8.6" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
@@ -696,6 +693,9 @@ private fun TaskHistorySection(vm: MainViewModel, embedded: Boolean = false) {
         }
         AnimatedVisibility(open) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (vm.taskHistory.isEmpty())
+                    Text("暂无任务记录，备份或恢复后会显示在这里。",
+                        style = MaterialTheme.typography.bodySmall, color = TextSub)
                 vm.taskHistory.take(20).forEach { e ->
                     val time = java.text.SimpleDateFormat("MM-dd HH:mm",
                         java.util.Locale.getDefault()).format(java.util.Date(e.timeMillis))

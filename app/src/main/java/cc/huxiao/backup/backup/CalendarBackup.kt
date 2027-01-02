@@ -93,7 +93,7 @@ object CalendarBackup {
                 put(CalendarContract.Calendars.ACCOUNT_NAME, "虎啸备份")
                 put(CalendarContract.Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
                 put(CalendarContract.Calendars.NAME, "huxiao-backup")
-                put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, "虎啸备份")
+                put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, "一键备份")
                 put(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
                     CalendarContract.Calendars.CAL_ACCESS_OWNER)
                 put(CalendarContract.Calendars.OWNER_ACCOUNT, "虎啸备份")

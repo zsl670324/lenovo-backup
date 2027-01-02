@@ -301,7 +301,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 CryptoUtil.decryptFile(enc, tmp, password.toCharArray())
                 val root = org.json.JSONObject(tmp.readText())
                 if (root.optString("app") != "huxiao-backup-config")
-                    throw IllegalStateException("不是虎啸备份配置文件")
+                    throw IllegalStateException("不是一键备份配置文件")
                 val pj = root.optJSONObject("prefs") ?: org.json.JSONObject()
                 val ed = prefs.edit()
                 pj.keys().forEach { k ->
@@ -395,7 +395,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 CryptoUtil.decryptFile(enc, tmp, password.toCharArray())
                 val root = org.json.JSONObject(tmp.readText())
                 if (root.optString("app") != "huxiao-backup-config")
-                    throw IllegalStateException("不是虎啸备份配置文件")
+                    throw IllegalStateException("不是一键备份配置文件")
                 val pj = root.optJSONObject("prefs") ?: org.json.JSONObject()
                 val ed = prefs.edit()
                 pj.keys().forEach { k ->
