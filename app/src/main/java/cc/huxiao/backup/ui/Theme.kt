@@ -179,6 +179,6 @@ fun GlassAlertDialog(onDismissRequest: () -> Unit,
         confirmButton = confirmButton, dismissButton = dismissButton,
         shape = RoundedCornerShape(28.dp),
         containerColor = Color.White,
-        tonalElevation = 0.dp, shadowElevation = 0.dp,
+        tonalElevation = 0.dp,
         titleContentColor = TextMain, textContentColor = TextSub)
 }
