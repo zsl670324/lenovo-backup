@@ -18,7 +18,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.*
@@ -77,7 +76,6 @@ fun HuxiaoBackupTheme(content: @Composable () -> Unit) = MaterialTheme(colorSche
 fun IconTile(icon: ImageVector, tint: Color, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(13.dp)
     Box(modifier.size(40.dp)
-        .shadow(6.dp, shape, ambientColor = tint, spotColor = tint)
         .background(Brush.verticalGradient(listOf(lerp(tint, Color.White, 0.3f), tint)), shape)
         .border(1.dp, Brush.verticalGradient(listOf(Color(0xCCFFFFFF), Color.Transparent)), shape),
         contentAlignment = Alignment.Center) {
@@ -181,5 +179,6 @@ fun GlassAlertDialog(onDismissRequest: () -> Unit,
         confirmButton = confirmButton, dismissButton = dismissButton,
         shape = RoundedCornerShape(28.dp),
         containerColor = Color.White,
+        tonalElevation = 0.dp, shadowElevation = 0.dp,
         titleContentColor = TextMain, textContentColor = TextSub)
 }

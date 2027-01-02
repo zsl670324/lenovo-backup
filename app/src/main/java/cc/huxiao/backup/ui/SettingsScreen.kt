@@ -8,7 +8,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -294,8 +293,7 @@ private fun SettingBar(icon: ImageVector, tint: Color, title: String, sub: Strin
 
 @Composable
 private fun SettingCard(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().shadow(4.dp, RoundedCornerShape(22.dp),
-            ambientColor = Color(0xFF375AA8), spotColor = Color(0xFF375AA8))
+    Column(Modifier.fillMaxWidth()
         .clip(RoundedCornerShape(22.dp)).background(Color.White)
         .border(1.dp, GlassEdge, RoundedCornerShape(22.dp))
         .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -329,8 +327,8 @@ private fun UpdateRow(vm: MainViewModel) {
     val context = LocalContext.current
     val current = remember {
         try {
-            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.8.4"
-        } catch (e: Exception) { "1.8.4" }
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.8.5"
+        } catch (e: Exception) { "1.8.5" }
     }
     Column {
         SettingRow(Icons.Filled.Refresh, Primary, "检查更新", "当前 v$current") {
